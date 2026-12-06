@@ -62,7 +62,8 @@
 
 | Требование | Источник | Где в программе |
 |---|---|---|
-| Модели OSI и TCP/IP | К | T47 |
+| Модели OSI и TCP/IP: уровни, адресация, TCP/UDP, DNS, TLS | К | T47 |
+| Диагностика сети: tcpdump, Wireshark, dig, ss, traceroute | К | T47, T64 |
 | HTTP, REST, Swagger / OpenAPI | К, В | T48 |
 | requests, httpx, авторизация | С | T49 |
 | Валидация ответов: pydantic, JSON Schema | С | T50 |
