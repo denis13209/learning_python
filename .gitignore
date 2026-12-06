@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# Тесты и отчёты
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+allure-results/
+allure-report/
+
+# Редакторы и ОС
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Секреты
+.env
