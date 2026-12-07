@@ -14,6 +14,8 @@
 | **После встречи** | [Заполнить форму «Итоги занятия»](https://github.com/denis13209/learning_python/issues/new?template=1-lesson.yml) — дата, тема, что прошли, сложности, ДЗ, следующая встреча |
 | **Если есть ДЗ** | [Выдать ДЗ формой](https://github.com/denis13209/learning_python/issues/new?template=2-homework.yml), позже — ревью Pull Request с решением |
 
+По желанию — [оценить мои навыки](https://github.com/denis13209/learning_python/issues/new?template=3-skills.yml) по шкале 0–4 (или прямо в колонке «Оценка наставника» в [SKILLS.md](SKILLS.md)).
+
 Подробнее — [MENTOR_GUIDE.md](MENTOR_GUIDE.md). Хронология по датам — [teacher/log/](teacher/log/).
 
 ---
@@ -22,7 +24,7 @@
 
 | Пространство | Кто пишет | Что там |
 |---|---|---|
-| **Issues «занятие» и «ДЗ»** | наставник | итоги встреч и ДЗ — только через формы |
+| **Issues «занятие», «ДЗ», «оценка»** | наставник | итоги встреч, ДЗ, оценка навыков (по желанию) — через формы |
 | **[homework/](homework/)** | Денис | решения ДЗ, одна папка на ДЗ → Pull Request наставнику |
 | **[teacher/](teacher/)** | ИИ-преподаватель | `summaries/` — сводка к каждой встрече; `log/` — журнал по датам, 3–5 строк на день |
 | [journal/](journal/), [errors/](errors/), [PROGRESS.md](PROGRESS.md), [SKILLS.md](SKILLS.md) | ИИ-преподаватель | подробный журнал по темам, ошибки, прогресс, навыки |
