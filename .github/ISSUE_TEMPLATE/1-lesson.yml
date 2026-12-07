@@ -46,6 +46,12 @@ body:
       description: "Номера Issue с ДЗ (шаблон «ДЗ») или «нет»"
       placeholder: "#12"
   - type: textarea
+    id: ai_focus
+    attributes:
+      label: Что проработать с ИИ-преподавателем до следующей встречи
+      description: "Необязательно. На что сделать упор в ежедневных занятиях на этой неделе"
+      placeholder: "- атрибуты класса и экземпляра: больше заданий на предсказание вывода"
+  - type: textarea
     id: decisions
     attributes:
       label: Решения по программе
