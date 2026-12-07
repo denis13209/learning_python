@@ -7,7 +7,7 @@ body:
     id: topic
     attributes:
       label: Тема программы
-      placeholder: "T17 Классы и объекты"
+      placeholder: "T23 Классы и объекты"
     validations:
       required: true
   - type: textarea
