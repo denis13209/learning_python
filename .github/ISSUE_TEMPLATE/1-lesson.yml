@@ -1,0 +1,57 @@
+name: "Итоги занятия"
+description: "Наставник: заполните после встречи (2–3 минуты)"
+title: "Занятие ГГГГ-ММ-ДД"
+labels: ["занятие"]
+body:
+  - type: input
+    id: date
+    attributes:
+      label: Дата занятия
+      placeholder: "2027-02-01"
+    validations:
+      required: true
+  - type: input
+    id: topic
+    attributes:
+      label: Тема программы
+      description: "ID и название из PROGRESS.md, например «T17 Классы и объекты». Если занимались вне программы — напишите тему словами."
+      placeholder: "T17 Классы и объекты"
+    validations:
+      required: true
+  - type: textarea
+    id: covered
+    attributes:
+      label: Что прошли
+      description: "2–5 пунктов"
+      placeholder: |
+        - __init__ и self
+        - атрибуты экземпляра и класса
+    validations:
+      required: true
+  - type: textarea
+    id: good
+    attributes:
+      label: Что получается
+      placeholder: "- уверенно объясняет, зачем нужен класс"
+  - type: textarea
+    id: hard
+    attributes:
+      label: Где сложности
+      description: "Это станет задачами на проработку до следующей встречи"
+      placeholder: "- путает атрибуты класса и экземпляра"
+  - type: textarea
+    id: homework
+    attributes:
+      label: ДЗ
+      description: "Номера Issue с ДЗ (шаблон «ДЗ») или «нет»"
+      placeholder: "#12"
+  - type: textarea
+    id: decisions
+    attributes:
+      label: Решения по программе
+      description: "Что поменять в порядке тем или содержании. Если ничего — оставьте пустым."
+  - type: input
+    id: next
+    attributes:
+      label: Следующая встреча
+      placeholder: "2027-02-08, тема T18"
