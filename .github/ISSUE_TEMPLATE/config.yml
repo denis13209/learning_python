@@ -1,5 +1,0 @@
-blank_issues_enabled: true
-contact_links:
-  - name: "Как устроен этот репозиторий (памятка наставнику)"
-    url: https://github.com/denis13209/learning_python/blob/main/MENTOR_GUIDE.md
-    about: "Три шага: прочитать сводку, заполнить итоги занятия, выдать ДЗ"
