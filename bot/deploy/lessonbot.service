@@ -1,0 +1,24 @@
+[Unit]
+Description=lessonbot — бот занятий learning_python
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lessonbot
+EnvironmentFile=/etc/lessonbot/lessonbot.env
+ExecStart=/usr/local/bin/lessonbot
+Restart=always
+RestartSec=5
+StateDirectory=lessonbot
+# Ограничения: бот не может ничего лишнего в системе
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/lessonbot
+MemoryMax=64M
+CPUQuota=20%
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,130 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+)
+
+// Telegram — минимальный клиент Bot API: только то, что нужно боту.
+type Telegram struct {
+	base   string // https://api.telegram.org/bot<token>
+	client *http.Client
+}
+
+func NewTelegram(apiURL, token string) *Telegram {
+	return &Telegram{base: apiURL + "/bot" + token, client: &http.Client{Timeout: 70 * time.Second}}
+}
+
+type Button struct {
+	Text string `json:"text"`
+	Data string `json:"callback_data"`
+}
+
+type Keyboard [][]Button
+
+type tgUser struct {
+	ID        int64  `json:"id"`
+	FirstName string `json:"first_name"`
+	Username  string `json:"username"`
+}
+
+type tgMessage struct {
+	MessageID int64   `json:"message_id"`
+	From      *tgUser `json:"from"`
+	Chat      struct {
+		ID int64 `json:"id"`
+	} `json:"chat"`
+	Text string `json:"text"`
+}
+
+type tgCallback struct {
+	ID      string     `json:"id"`
+	From    tgUser     `json:"from"`
+	Message *tgMessage `json:"message"`
+	Data    string     `json:"data"`
+}
+
+type Update struct {
+	UpdateID int64       `json:"update_id"`
+	Message  *tgMessage  `json:"message"`
+	Callback *tgCallback `json:"callback_query"`
+}
+
+type apiResp struct {
+	OK          bool            `json:"ok"`
+	Result      json.RawMessage `json:"result"`
+	Description string          `json:"description"`
+}
+
+func (t *Telegram) call(ctx context.Context, method string, payload any, out any) error {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.base+"/"+method, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := t.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	var r apiResp
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return fmt.Errorf("telegram %s: HTTP %d: %w", method, resp.StatusCode, err)
+	}
+	if !r.OK {
+		return fmt.Errorf("telegram %s: %s", method, r.Description)
+	}
+	if out != nil {
+		return json.Unmarshal(r.Result, out)
+	}
+	return nil
+}
+
+func markup(kb Keyboard) any {
+	if kb == nil {
+		return map[string]any{"inline_keyboard": [][]Button{}}
+	}
+	return map[string]any{"inline_keyboard": kb}
+}
+
+// Send отправляет сообщение и возвращает его ID.
+func (t *Telegram) Send(ctx context.Context, chat int64, text string, kb Keyboard) (int64, error) {
+	p := map[string]any{"chat_id": chat, "text": text, "disable_web_page_preview": true}
+	if kb != nil {
+		p["reply_markup"] = markup(kb)
+	}
+	var m tgMessage
+	err := t.call(ctx, "sendMessage", p, &m)
+	return m.MessageID, err
+}
+
+// Edit меняет текст и кнопки ранее отправленного сообщения.
+func (t *Telegram) Edit(ctx context.Context, chat, msg int64, text string, kb Keyboard) error {
+	p := map[string]any{"chat_id": chat, "message_id": msg, "text": text, "disable_web_page_preview": true,
+		"reply_markup": markup(kb)}
+	return t.call(ctx, "editMessageText", p, nil)
+}
+
+func (t *Telegram) Answer(ctx context.Context, callbackID, text string) error {
+	return t.call(ctx, "answerCallbackQuery", map[string]any{"callback_query_id": callbackID, "text": text}, nil)
+}
+
+func (t *Telegram) Updates(ctx context.Context, offset int64, timeout int) ([]Update, error) {
+	var u []Update
+	err := t.call(ctx, "getUpdates", map[string]any{"offset": offset, "timeout": timeout,
+		"allowed_updates": []string{"message", "callback_query"}}, &u)
+	return u, err
+}
