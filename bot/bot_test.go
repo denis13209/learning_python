@@ -438,9 +438,9 @@ func TestLessonFormFlow(t *testing.T) {
 		t.Fatal("дополнение не должно создавать новый файл")
 	}
 
-	// 21:00 — напоминания нет: анкета заполнена
+	// 20:00 — напоминания нет: анкета заполнена
 	r.tg.reset()
-	r.at(1, "21:00")
+	r.at(1, "20:00")
 	r.at(2, "10:00")
 	if len(r.tg.msgs) != 0 {
 		t.Fatalf("анкета заполнена — напоминаний нет: %+v", r.tg.msgs)
@@ -485,13 +485,42 @@ func TestFormNotFilledReminders(t *testing.T) {
 	r.click(mentor, "att:2027-02-01:yes")
 	r.at(1, "18:55")
 	r.tg.reset()
-	r.at(1, "21:00")
+	r.at(1, "19:59")
+	if len(r.tg.msgs) != 0 {
+		t.Fatal("до 20:00 напоминаний нет")
+	}
+	r.at(1, "20:00")
 	if m := r.tg.to(mentor); len(m) != 1 || !strings.Contains(m[0].Text, "Напоминание") {
-		t.Fatalf("в 21:00 — напоминание: %+v", m)
+		t.Fatalf("в 20:00 — напоминание наставнику: %+v", m)
+	}
+	r.at(1, "23:00")
+	r.at(2, "09:59")
+	if len(r.tg.to(mentor)) != 1 {
+		t.Fatal("до 10:00 вторника — без повторов")
 	}
 	r.at(2, "10:00")
-	if m := r.tg.to(denis); len(m) != 1 || !strings.Contains(m[0].Text, "не заполнил анкету") {
-		t.Fatalf("во вторник 10:00 — Денису: %+v", m)
+	m := r.tg.to(mentor)
+	if len(m) != 2 || !strings.Contains(m[1].Text, "КРИТИЧНО") || len(m[1].KB) == 0 {
+		t.Fatalf("во вторник 10:00 — критическое напоминание с кнопкой: %+v", m)
+	}
+	r.at(2, "15:00")
+	if len(r.tg.to(mentor)) != 2 || len(r.tg.to(denis)) != 0 {
+		t.Fatal("критическое — один раз и только наставнику; ученик анкету не заполняет")
+	}
+	// Наставник может заполнить анкету позже кнопкой из напоминания
+	r.click(mentor, "form:2027-02-01:start")
+	if d := r.b.st.Dialogs[mentor]; d == nil || d.Date != "2027-02-01" {
+		t.Fatal("анкета за понедельник должна открыться во вторник")
+	}
+}
+
+func TestStudentCannotFillForm(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "18:55")
+	r.click(denis, "form:2027-02-01:start")
+	r.say(denis, "/lesson")
+	if r.b.st.Dialogs[denis] != nil {
+		t.Fatal("ученик не может открыть анкету")
 	}
 }
 
@@ -621,7 +650,7 @@ func TestStudentCancelsMentorNotifiedNoForm(t *testing.T) {
 	r.tg.reset()
 	r.at(1, "17:00")
 	r.at(1, "18:55")
-	r.at(1, "21:00")
+	r.at(1, "20:00")
 	if len(r.tg.to(mentor)) != 0 {
 		t.Fatal("занятие отменено — ни сводки, ни анкеты")
 	}
