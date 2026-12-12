@@ -189,6 +189,12 @@ func (r *rig) at(day int, hhmm string) {
 	r.b.Tick(context.Background())
 }
 
+// later — сдвинуть часы вперёд и выполнить планировщик.
+func (r *rig) later(d time.Duration) {
+	r.now = r.now.Add(d)
+	r.b.Tick(context.Background())
+}
+
 func (r *rig) click(from int64, data string) {
 	r.upd++
 	r.b.Handle(context.Background(), Update{UpdateID: r.upd, Callback: &tgCallback{ID: "c", From: tgUser{ID: from},
@@ -304,6 +310,7 @@ func TestChangeBefore16AndForceMajorAfter(t *testing.T) {
 	if m := r.lesson().Mark(RoleStudent); m.Answer != AnsNo || m.ForceMajor || m.Reason != "срочно вызвали на работу" {
 		t.Fatalf("до 16:00 отказ без пометки форс-мажор: %+v", m)
 	}
+	r.later(10 * time.Second)
 	r.click(denis, "att:2027-02-01:yes") // до 16:00 можно вернуть
 	if r.lesson().Mark(RoleStudent).Answer != AnsYes {
 		t.Fatal("до 16:00 ответ меняется свободно")
@@ -315,10 +322,12 @@ func TestChangeBefore16AndForceMajorAfter(t *testing.T) {
 	if m.Answer != AnsNo || !m.ForceMajor {
 		t.Fatalf("после 16:00 — только форс-мажор: %+v", m)
 	}
+	r.later(10 * time.Second)
 	r.click(denis, "att:2027-02-01:yes")
 	if r.lesson().Mark(RoleStudent).Answer != AnsNo {
 		t.Fatal("после 16:00 вернуть «буду» нельзя")
 	}
+	r.later(31 * time.Second)
 	att, _ := r.gh.file("mentor/attendance.md")
 	contains(t, att, "форс-мажор")
 	contains(t, att, "Денис: заболел ребёнок")
@@ -344,9 +353,11 @@ func TestMentorCancelsGivesHomeworkWithoutLesson(t *testing.T) {
 	r.click(denis, "att:2027-02-01:yes")
 	r.at(1, "10:20")
 	r.click(mentor, "att:2027-02-01:no")
-	contains(t, r.tg.to(denis)[len(r.tg.to(denis))-1].Text, "Наставник не сможет")
 	r.say(mentor, "заболел")
-	contains(t, r.tg.to(denis)[len(r.tg.to(denis))-1].Text, "заболел")
+	r.later(61 * time.Second) // уведомление — через минуту, уже с причиной, одним сообщением
+	last := r.tg.to(denis)[len(r.tg.to(denis))-1].Text
+	contains(t, last, "Наставник не сможет")
+	contains(t, last, "Причина: заболел")
 	r.click(mentor, "hw:2027-02-01:fill")
 	r.say(mentor, "Сделать ветку и PR с прошлым ДЗ")
 	r.say(mentor, "PR открыт\nописание по шаблону")
@@ -359,6 +370,7 @@ func TestMentorCancelsGivesHomeworkWithoutLesson(t *testing.T) {
 	contains(t, f, "Не состоялось — ДЗ выдано без занятия")
 	contains(t, f, "- [ ] PR открыт")
 	contains(t, f, "**Срок:** 2027-02-08")
+	r.later(31 * time.Second)
 	att, _ := r.gh.file("mentor/attendance.md")
 	contains(t, att, "отменено — ДЗ выдано")
 	contains(t, att, "наставник: заболел")
@@ -418,6 +430,7 @@ func TestLessonFormFlow(t *testing.T) {
 	r.click(mentor, "res:2027-02-01:add")
 	r.click(mentor, "res:2027-02-01:add_difficulties")
 	r.say(mentor, "забывает int() перед сложением")
+	r.later(31 * time.Second) // повторная запись того же файла — не чаще раза в 30 секунд
 	f2, _ := r.gh.file("mentor/lessons/2027-02-01.md")
 	contains(t, f2, "_Дополнено 01.02 18:55:_ забывает int() перед сложением")
 	contains(t, f2, "- путает str и int после input()")
@@ -522,6 +535,7 @@ func TestGitHubOutageRetries(t *testing.T) {
 	}
 	r.gh.fail = false
 	r.at(1, "12:00")
+	r.later(31 * time.Second)
 	if len(r.b.st.Outbox) != 0 {
 		t.Fatal("после восстановления очередь должна опустеть")
 	}
@@ -597,6 +611,7 @@ func TestStudentCancelsMentorNotifiedNoForm(t *testing.T) {
 	r.click(mentor, "att:2027-02-01:yes")
 	r.click(denis, "att:2027-02-01:no")
 	r.say(denis, "командировка")
+	r.later(61 * time.Second)
 	var all []string
 	for _, m := range r.tg.to(mentor) {
 		all = append(all, m.Text)
@@ -646,5 +661,61 @@ func TestParsesRealRepoFiles(t *testing.T) {
 	}
 	if n := len(reRow.FindAllStringSubmatch(string(progress), -1)); n != 120 {
 		t.Fatalf("в PROGRESS.md найдено %d пунктов, ожидалось 120", n)
+	}
+}
+
+func TestToggleSpamGivesOneNotification(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "10:00")
+	r.click(mentor, "att:2027-02-01:yes")
+	r.click(denis, "att:2027-02-01:yes")
+	r.tg.reset()
+	for i := 0; i < 20; i++ { // Денис щёлкает туда-сюда каждые 6 секунд
+		r.later(6 * time.Second)
+		if i%2 == 0 {
+			r.click(denis, "att:2027-02-01:no")
+		} else {
+			r.click(denis, "att:2027-02-01:yes")
+		}
+	}
+	r.later(2 * time.Minute)
+	if n := len(r.tg.to(mentor)); n != 0 {
+		t.Fatalf("итог — «буду», наставник не должен получить ни одного сообщения, получил %d", n)
+	}
+}
+
+// Нагрузочный тест: тысячи нажатий и посторонних — бот не падает, не спамит и не плодит коммиты.
+func TestFloodIsBounded(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "10:00")
+	start := time.Now()
+	for i := 0; i < 3000; i++ {
+		if i%3 == 0 {
+			r.click(denis, "att:2027-02-01:no")
+		} else {
+			r.click(denis, "att:2027-02-01:yes")
+		}
+	}
+	for i := 0; i < 1000; i++ {
+		r.say(int64(10000+i), "/start")
+	}
+	r.b.st.MentorID = mentor
+	r.later(2 * time.Minute)
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("4000 событий обрабатывались %v", d)
+	}
+	if n := len(r.tg.msgs); n > 60 {
+		t.Fatalf("отправлено %d сообщений — бот спамит", n)
+	}
+	t.Logf("нагрузка: сообщений %d, коммитов %d", len(r.tg.msgs), len(r.gh.commits))
+	if n := len(r.gh.commits); n > 5 {
+		t.Fatalf("сделано %d коммитов — запись не объединяется", n)
+	}
+	if n := len(r.b.st.AccessAsked); n > maxStrangers {
+		t.Fatalf("запомнено %d посторонних", n)
+	}
+	raw, _ := json.Marshal(r.b.st)
+	if len(raw) > 20000 {
+		t.Fatalf("состояние разрослось до %d байт", len(raw))
 	}
 }

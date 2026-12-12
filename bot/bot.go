@@ -34,6 +34,15 @@ const (
 	nextDayNotice = 10*60 + 0
 )
 
+// Защита от «закликивания».
+const (
+	changeCooldown = 5 * time.Second  // между изменениями своей отметки
+	notifyDelay    = time.Minute      // уведомление второму — об итоговом решении
+	writeInterval  = 30 * time.Second // не чаще одной записи файла в репозиторий за интервал
+	rateLimit      = 30               // действий пользователя в минуту, остальное игнорируется
+	maxStrangers   = 20               // сколько запросов доступа помнить
+)
+
 var msk = mustLoc("Europe/Moscow")
 
 func mustLoc(name string) *time.Location {
@@ -46,11 +55,12 @@ func mustLoc(name string) *time.Location {
 
 // Bot — вся логика. Работает в одной горутине: без гонок данных.
 type Bot struct {
-	cfg Config
-	tg  *Telegram
-	gh  *GitHub
-	st  *State
-	now func() time.Time
+	cfg  Config
+	tg   *Telegram
+	gh   *GitHub
+	st   *State
+	now  func() time.Time
+	hits map[int64][]time.Time
 }
 
 func NewBot(cfg Config, st *State) *Bot {
@@ -161,6 +171,9 @@ func (b *Bot) Tick(ctx context.Context) {
 	if now.Weekday() == time.Monday && min >= askFirst {
 		b.mondayActions(ctx, b.st.Lesson(today), now, min)
 	}
+	if l, ok := b.st.Lessons[today]; ok {
+		b.notifyChanges(ctx, l, now)
+	}
 	// Вторник 10:00: анкета так и не заполнена — сообщить Денису.
 	if now.Weekday() == time.Tuesday && min >= nextDayNotice {
 		yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
@@ -259,6 +272,10 @@ func (b *Bot) Handle(ctx context.Context, u Update) {
 			b.handleAccessCallback(ctx, cb)
 			return
 		}
+		if !b.allow(cb.From.ID) {
+			b.answer(ctx, cb, "Слишком много нажатий. Подождите минуту.")
+			return
+		}
 		_ = b.tg.Answer(ctx, cb.ID, "")
 		b.handleCallback(ctx, role, cb)
 	case u.Message != nil && u.Message.From != nil:
@@ -268,13 +285,37 @@ func (b *Bot) Handle(ctx context.Context, u Update) {
 			b.handleStranger(ctx, m)
 			return
 		}
+		if !b.allow(m.From.ID) {
+			return
+		}
 		b.handleText(ctx, role, m)
 	}
 	b.save()
 }
 
+// allow — не больше rateLimit действий пользователя в минуту (счётчик в памяти).
+func (b *Bot) allow(id int64) bool {
+	now := b.clock()
+	if b.hits == nil {
+		b.hits = map[int64][]time.Time{}
+	}
+	var recent []time.Time
+	for _, t := range b.hits[id] {
+		if now.Sub(t) < time.Minute {
+			recent = append(recent, t)
+		}
+	}
+	if len(recent) >= rateLimit {
+		b.hits[id] = recent
+		return false
+	}
+	b.hits[id] = append(recent, now)
+	return true
+}
+
 func (b *Bot) handleStranger(ctx context.Context, m *tgMessage) {
-	if b.st.MentorID != 0 || b.st.AccessAsked[m.From.ID] || !strings.HasPrefix(m.Text, "/start") {
+	if b.st.MentorID != 0 || b.st.AccessAsked[m.From.ID] || len(b.st.AccessAsked) >= maxStrangers ||
+		!strings.HasPrefix(m.Text, "/start") {
 		return // посторонние игнорируются молча
 	}
 	b.st.AccessAsked[m.From.ID] = true
@@ -435,28 +476,66 @@ func (b *Bot) attendance(ctx context.Context, role string, uid int64, date, ans 
 	if m.Answer == ans {
 		return
 	}
+	if !m.At.IsZero() && now.Sub(m.At) < changeCooldown {
+		b.answer(ctx, cb, "Слишком часто. Подождите несколько секунд.")
+		return
+	}
 	wasYes := m.Answer == AnsYes
 	m.Answer, m.At = ans, now
 	m.ForceMajor = late && wasYes && ans == AnsNo
+	// Второму участнику сообщаем не сразу, а через notifyDelay — уже итоговое решение:
+	// случайное или многократное переключение не превращается в поток сообщений.
+	m.NotifyAt = now.Add(notifyDelay)
 	if ans == AnsYes {
 		m.Reason = ""
 		b.edit(ctx, cb, fmt.Sprintf("Отмечено: буду (%s). До 16:00 можно изменить.", hm(now)), attendanceKeyboard(date, m, min))
-		if !l.Cancelled() && l.HWOffered && l.Record != RecSubmitted {
-			b.send(ctx, other(role), fmt.Sprintf("%s всё-таки будет на занятии %s.", who(role), dmy(date)), nil)
-		}
 	} else {
 		label := "не буду"
 		if m.ForceMajor {
 			label = "форс-мажор, не смогу"
 		}
 		b.edit(ctx, cb, fmt.Sprintf("Отмечено: %s (%s).", label, hm(now)), attendanceKeyboard(date, m, min))
-		b.st.Dialogs[uid] = &Dialog{Kind: "reason", Date: date}
-		b.send(ctx, role, "Напишите причину одним сообщением — она сохранится в журнал посещений.", nil)
-		b.send(ctx, other(role), fmt.Sprintf("%s не сможет на занятии %s (%s). Причину пришлю, как только её напишут.",
-			who(role), dmy(date), label), nil)
-		b.offerHW(ctx, l)
+		if m.Reason == "" {
+			b.st.Dialogs[uid] = &Dialog{Kind: "reason", Date: date}
+			b.send(ctx, role, "Напишите причину одним сообщением — она сохранится в журнал посещений.", nil)
+		}
 	}
 	b.writeAttendance()
+}
+
+// notifyChanges — отложенные уведомления второму участнику об итоговом решении.
+func (b *Bot) notifyChanges(ctx context.Context, l *Lesson, now time.Time) {
+	for _, role := range []string{RoleStudent, RoleMentor} {
+		m := l.Mark(role)
+		if m.NotifyAt.IsZero() || now.Before(m.NotifyAt) {
+			continue
+		}
+		m.NotifyAt = time.Time{}
+		switch {
+		case m.Answer == AnsNo && m.NotifiedAnswer != AnsNo:
+			text := fmt.Sprintf("%s не сможет на занятии %s.", who(role), dmy(l.Date))
+			if m.ForceMajor {
+				text = fmt.Sprintf("%s: форс-мажор, не сможет на занятии %s.", who(role), dmy(l.Date))
+			}
+			if m.Reason != "" {
+				text += " Причина: " + m.Reason
+			} else {
+				text += " Причину пришлю, как только её напишут."
+			}
+			m.NotifiedAnswer = AnsNo
+			b.send(ctx, other(role), text, nil)
+			b.offerHW(ctx, l)
+		case m.Answer == AnsYes && m.NotifiedAnswer == AnsNo:
+			m.NotifiedAnswer = AnsYes
+			b.send(ctx, other(role), fmt.Sprintf("%s всё-таки будет на занятии %s.", who(role), dmy(l.Date)), nil)
+		}
+	}
+}
+
+func (b *Bot) answer(ctx context.Context, cb *tgCallback, text string) {
+	if cb != nil {
+		_ = b.tg.Answer(ctx, cb.ID, text)
+	}
 }
 
 func (b *Bot) setReason(ctx context.Context, role, date, reason string) {
@@ -471,7 +550,9 @@ func (b *Bot) setReason(ctx context.Context, role, date, reason string) {
 	m.Reason = reason
 	b.writeAttendance()
 	b.send(ctx, role, "Причина сохранена.", nil)
-	b.send(ctx, other(role), fmt.Sprintf("%s: причина отказа от занятия %s — %s", who(role), dmy(date), reason), nil)
+	if m.NotifiedAnswer == AnsNo { // об отказе уже сообщили — досылаем причину
+		b.send(ctx, other(role), fmt.Sprintf("%s: причина отказа от занятия %s — %s", who(role), dmy(date), reason), nil)
+	}
 }
 
 // offerHW — занятие отменено: один раз предложить наставнику выдать ДЗ без занятия.
@@ -854,7 +935,14 @@ func (b *Bot) writeAttendance() {
 func (b *Bot) flush(ctx context.Context) {
 	now := b.clock()
 	var rest []*WriteOp
+	if b.st.LastWrite == nil {
+		b.st.LastWrite = map[string]time.Time{}
+	}
 	for _, op := range b.st.Outbox {
+		if last, ok := b.st.LastWrite[op.Path]; ok && now.Sub(last) < writeInterval {
+			rest = append(rest, op) // запись этого файла была только что — подождём и запишем итог одним коммитом
+			continue
+		}
 		if now.Before(op.Next) {
 			rest = append(rest, op)
 			continue
@@ -866,6 +954,7 @@ func (b *Bot) flush(ctx context.Context) {
 			err = b.gh.Put(ctx, op.Path, op.Content, op.Message)
 		}
 		if err == nil {
+			b.st.LastWrite[op.Path] = now
 			continue
 		}
 		log.Printf("github write %s: %v", op.Path, err)
