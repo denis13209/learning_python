@@ -1,0 +1,650 @@
+package main
+
+import (
+	"context"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const (
+	denis  int64 = 111
+	mentor int64 = 222
+	repo         = "denis13209/learning_python"
+)
+
+// ---------------------------------------------------------------- поддельный Telegram
+
+type sent struct {
+	Chat int64
+	Text string
+	KB   [][]Button
+}
+
+type fakeTG struct {
+	mu     sync.Mutex
+	msgs   []sent
+	next   int64
+	errors []string
+}
+
+func (f *fakeTG) handler(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var p struct {
+		Chat   int64  `json:"chat_id"`
+		Text   string `json:"text"`
+		Markup struct {
+			KB [][]Button `json:"inline_keyboard"`
+		} `json:"reply_markup"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&p)
+	// Ограничения настоящего Bot API: callback_data до 64 байт, текст до 4096 символов.
+	for _, row := range p.Markup.KB {
+		for _, b := range row {
+			if len(b.Data) > 64 || len(b.Data) == 0 {
+				fmt.Fprintf(w, `{"ok":false,"description":"Bad Request: BUTTON_DATA_INVALID %q"}`, b.Data)
+				f.errors = append(f.errors, b.Data)
+				return
+			}
+		}
+	}
+	if len([]rune(p.Text)) > 4096 {
+		fmt.Fprint(w, `{"ok":false,"description":"Bad Request: message is too long"}`)
+		f.errors = append(f.errors, "too long")
+		return
+	}
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+		f.next++
+		f.msgs = append(f.msgs, sent{p.Chat, p.Text, p.Markup.KB})
+		fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d,"chat":{"id":%d}}}`, f.next, p.Chat)
+	default:
+		fmt.Fprint(w, `{"ok":true,"result":true}`)
+	}
+}
+
+func (f *fakeTG) to(chat int64) []sent {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []sent
+	for _, m := range f.msgs {
+		if m.Chat == chat {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (f *fakeTG) reset() {
+	f.mu.Lock()
+	f.msgs = nil
+	f.mu.Unlock()
+}
+
+// ---------------------------------------------------------------- поддельный GitHub
+
+type fakeGH struct {
+	mu      sync.Mutex
+	files   map[string]string
+	commits []string
+	fail    bool
+}
+
+func (g *fakeGH) handler(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.fail {
+		http.Error(w, `{"message":"server error"}`, 500)
+		return
+	}
+	path := strings.TrimPrefix(r.URL.Path, "/repos/"+repo+"/contents/")
+	sha := func(s string) string { return fmt.Sprintf("%x", sha1.Sum([]byte(s))) }
+	switch r.Method {
+	case http.MethodGet:
+		c, ok := g.files[path]
+		if !ok {
+			http.Error(w, `{"message":"Not Found"}`, 404)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]string{"sha": sha(c), "content": base64.StdEncoding.EncodeToString([]byte(c))})
+	case http.MethodPut:
+		var p struct{ Message, Content, Sha string }
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &p)
+		if old, ok := g.files[path]; ok && p.Sha != sha(old) {
+			http.Error(w, `{"message":"sha mismatch"}`, 409)
+			return
+		}
+		data, _ := base64.StdEncoding.DecodeString(p.Content)
+		g.files[path] = string(data)
+		g.commits = append(g.commits, "PUT "+path+" — "+p.Message)
+		fmt.Fprint(w, `{}`)
+	case http.MethodDelete:
+		delete(g.files, path)
+		g.commits = append(g.commits, "DELETE "+path)
+		fmt.Fprint(w, `{}`)
+	}
+}
+
+func (g *fakeGH) file(p string) (string, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	c, ok := g.files[p]
+	return c, ok
+}
+
+// ---------------------------------------------------------------- стенд
+
+type rig struct {
+	t   *testing.T
+	b   *Bot
+	tg  *fakeTG
+	gh  *fakeGH
+	now time.Time
+	upd int64
+}
+
+func newRig(t *testing.T) *rig {
+	tg := &fakeTG{}
+	gh := &fakeGH{files: map[string]string{
+		"ai/STATE.md": "| Текущий пункт | T03 — Переменные, типы, ввод и вывод |\n",
+		"PROGRESS.md": "| T02 | [Git для учебного репозитория](x) |\n| T03 | [Переменные, типы, ввод и вывод](x) |\n" +
+			"| T04 | [Числа и логические выражения](x) |\n",
+		"mentor/briefs/2027-02-01.md": "сводка",
+	}}
+	ts1 := httptest.NewServer(http.HandlerFunc(tg.handler))
+	ts2 := httptest.NewServer(http.HandlerFunc(gh.handler))
+	t.Cleanup(ts1.Close)
+	t.Cleanup(ts2.Close)
+	st, _ := LoadState(filepath.Join(t.TempDir(), "state.json"))
+	st.MentorID = mentor
+	cfg := Config{TelegramAPI: ts1.URL, BotToken: "T", AdminID: denis, GitHubAPI: ts2.URL, GitHubToken: "G",
+		Repo: repo, Branch: "main", StatePath: st.path}
+	r := &rig{t: t, tg: tg, gh: gh}
+	t.Cleanup(func() {
+		if len(tg.errors) > 0 {
+			t.Errorf("Telegram отклонил бы сообщения: %q", tg.errors)
+		}
+	})
+	r.b = NewBot(cfg, st)
+	r.b.now = func() time.Time { return r.now }
+	return r
+}
+
+// at — понедельник 01.02.2027 в ЧЧ:ММ по МСК (или другой день через day).
+func (r *rig) at(day int, hhmm string) {
+	t, _ := time.ParseInLocation("2006-01-02 15:04", fmt.Sprintf("2027-02-%02d %s", day, hhmm), msk)
+	r.now = t
+	r.b.Tick(context.Background())
+}
+
+func (r *rig) click(from int64, data string) {
+	r.upd++
+	r.b.Handle(context.Background(), Update{UpdateID: r.upd, Callback: &tgCallback{ID: "c", From: tgUser{ID: from},
+		Data: data, Message: &tgMessage{MessageID: 1, Chat: struct {
+			ID int64 `json:"id"`
+		}{from}}}})
+	r.b.Tick(context.Background())
+}
+
+func (r *rig) say(from int64, text string) {
+	r.upd++
+	m := &tgMessage{From: &tgUser{ID: from, FirstName: "X"}, Text: text}
+	m.Chat.ID = from
+	r.b.Handle(context.Background(), Update{UpdateID: r.upd, Message: m})
+	r.b.Tick(context.Background())
+}
+
+func (r *rig) lesson() *Lesson { return r.b.st.Lessons["2027-02-01"] }
+
+func contains(t *testing.T, s, sub string) {
+	t.Helper()
+	if !strings.Contains(s, sub) {
+		t.Fatalf("ожидалось %q в:\n%s", sub, s)
+	}
+}
+
+// ---------------------------------------------------------------- тесты расписания
+
+func TestNoMessagesBefore10AndNotOnOtherDays(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "09:59")
+	r.at(2, "10:00") // вторник
+	r.at(3, "14:00")
+	if n := len(r.tg.msgs); n != 0 {
+		t.Fatalf("сообщений: %d, ожидалось 0", n)
+	}
+}
+
+func TestAskAt10BothAndRepeatAt14OnlyToSilent(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "10:00")
+	if len(r.tg.to(denis)) != 1 || len(r.tg.to(mentor)) != 1 {
+		t.Fatal("в 10:00 вопрос должен прийти обоим")
+	}
+	r.at(1, "10:00") // повторный тик не дублирует
+	r.click(denis, "att:2027-02-01:yes")
+	r.tg.reset()
+	r.at(1, "14:00")
+	if len(r.tg.to(denis)) != 0 {
+		t.Fatal("ответившему повтор не нужен")
+	}
+	if m := r.tg.to(mentor); len(m) != 1 || !strings.HasPrefix(m[0].Text, "Повторно") {
+		t.Fatalf("наставнику должен прийти повтор: %+v", m)
+	}
+	r.at(1, "14:30")
+	if len(r.tg.to(mentor)) != 1 {
+		t.Fatal("повтор только один раз")
+	}
+}
+
+func TestBothAnsweredNoRepeat(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "10:00")
+	r.click(denis, "att:2027-02-01:yes")
+	r.click(mentor, "att:2027-02-01:yes")
+	r.tg.reset()
+	r.at(1, "14:00")
+	r.at(1, "16:00")
+	if len(r.tg.msgs) != 0 {
+		t.Fatalf("ответили оба — уведомлений быть не должно: %+v", r.tg.msgs)
+	}
+}
+
+func TestBotDownAt10CatchesUp(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "11:37") // бот был выключен в 10:00
+	if len(r.tg.to(denis)) != 1 {
+		t.Fatal("после запуска вопрос должен уйти сразу")
+	}
+	r.at(1, "14:05")
+	if len(r.tg.to(denis)) != 2 {
+		t.Fatal("в 14:00 — повтор")
+	}
+}
+
+func TestRestartDoesNotResend(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "10:00")
+	if err := r.b.st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := LoadState(r.b.st.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.b.st = st
+	r.tg.reset()
+	r.at(1, "10:30")
+	if len(r.tg.msgs) != 0 {
+		t.Fatal("после перезапуска вопрос не должен повторяться")
+	}
+}
+
+// ---------------------------------------------------------------- изменение ответа
+
+func TestChangeBefore16AndForceMajorAfter(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "10:00")
+	r.click(denis, "att:2027-02-01:yes")
+	r.at(1, "12:00")
+	r.click(denis, "att:2027-02-01:no")
+	r.say(denis, "срочно вызвали на работу")
+	if m := r.lesson().Mark(RoleStudent); m.Answer != AnsNo || m.ForceMajor || m.Reason != "срочно вызвали на работу" {
+		t.Fatalf("до 16:00 отказ без пометки форс-мажор: %+v", m)
+	}
+	r.click(denis, "att:2027-02-01:yes") // до 16:00 можно вернуть
+	if r.lesson().Mark(RoleStudent).Answer != AnsYes {
+		t.Fatal("до 16:00 ответ меняется свободно")
+	}
+	r.at(1, "17:20")
+	r.click(denis, "att:2027-02-01:no")
+	r.say(denis, "заболел ребёнок")
+	m := r.lesson().Mark(RoleStudent)
+	if m.Answer != AnsNo || !m.ForceMajor {
+		t.Fatalf("после 16:00 — только форс-мажор: %+v", m)
+	}
+	r.click(denis, "att:2027-02-01:yes")
+	if r.lesson().Mark(RoleStudent).Answer != AnsNo {
+		t.Fatal("после 16:00 вернуть «буду» нельзя")
+	}
+	att, _ := r.gh.file("mentor/attendance.md")
+	contains(t, att, "форс-мажор")
+	contains(t, att, "Денис: заболел ребёнок")
+}
+
+func TestDeadlineNotifiesAboutSilent(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "10:00")
+	r.click(denis, "att:2027-02-01:yes")
+	r.tg.reset()
+	r.at(1, "16:00")
+	m := r.tg.to(denis)
+	if len(m) != 1 || !strings.Contains(m[0].Text, "Наставник не ответил") {
+		t.Fatalf("Денису — что наставник молчит: %+v", m)
+	}
+}
+
+// ---------------------------------------------------------------- отмена наставником и ДЗ без занятия
+
+func TestMentorCancelsGivesHomeworkWithoutLesson(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "10:00")
+	r.click(denis, "att:2027-02-01:yes")
+	r.at(1, "10:20")
+	r.click(mentor, "att:2027-02-01:no")
+	contains(t, r.tg.to(denis)[len(r.tg.to(denis))-1].Text, "Наставник не сможет")
+	r.say(mentor, "заболел")
+	contains(t, r.tg.to(denis)[len(r.tg.to(denis))-1].Text, "заболел")
+	r.click(mentor, "hw:2027-02-01:fill")
+	r.say(mentor, "Сделать ветку и PR с прошлым ДЗ")
+	r.say(mentor, "PR открыт\nописание по шаблону")
+	r.click(mentor, "f:v:2027-02-08")
+	r.click(mentor, "f:send")
+	f, ok := r.gh.file("mentor/lessons/2027-02-01.md")
+	if !ok {
+		t.Fatal("файл ДЗ без занятия не записан")
+	}
+	contains(t, f, "Не состоялось — ДЗ выдано без занятия")
+	contains(t, f, "- [ ] PR открыт")
+	contains(t, f, "**Срок:** 2027-02-08")
+	att, _ := r.gh.file("mentor/attendance.md")
+	contains(t, att, "отменено — ДЗ выдано")
+	contains(t, att, "наставник: заболел")
+	r.tg.reset()
+	r.at(1, "18:55")
+	if len(r.tg.to(mentor)) != 0 {
+		t.Fatal("отменённое занятие — анкету не присылать")
+	}
+}
+
+// ---------------------------------------------------------------- анкета, дополнение, отзыв
+
+func fillForm(r *rig) {
+	r.click(mentor, "form:2027-02-01:start")
+	r.click(mentor, "f:t:1") // T03 — текущий пункт
+	r.say(mentor, "разобрали input()\nпреобразование типов")
+	r.say(mentor, "путает str и int после input()")
+	r.click(mentor, "f:p:ai")
+	r.click(mentor, "f:p:g2")
+	r.say(mentor, "Калькулятор стажа: ввод лет и месяцев, вывод итога")
+	r.click(mentor, "f:p:asis")
+	r.say(mentor, "07.02")
+}
+
+func TestLessonFormFlow(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "10:00")
+	r.click(denis, "att:2027-02-01:yes")
+	r.click(mentor, "att:2027-02-01:yes")
+	r.tg.reset()
+	r.at(1, "17:00")
+	contains(t, r.tg.to(mentor)[0].Text, "mentor/briefs/2027-02-01.md")
+	r.at(1, "18:55")
+	if m := r.tg.to(mentor); len(m) != 2 || !strings.Contains(m[1].Text, "Заполните анкету") {
+		t.Fatalf("в 18:55 — анкета наставнику: %+v", m)
+	}
+	if len(r.tg.to(denis)) != 0 {
+		t.Fatal("ученику анкету не присылать")
+	}
+	fillForm(r)
+	last := r.tg.to(mentor)[len(r.tg.to(mentor))-1]
+	contains(t, last.Text, "Проверьте анкету")
+	contains(t, last.Text, "T03 Переменные, типы, ввод и вывод")
+	r.click(mentor, "f:send")
+	f, ok := r.gh.file("mentor/lessons/2027-02-01.md")
+	if !ok {
+		t.Fatal("файл занятия не записан")
+	}
+	for _, s := range []string{"# Занятие 2027-02-01 · T03", "## Сложности у Дениса", "- путает str и int после input()",
+		"## План устранения", "## Оценка темы наставником\n\nЧастично", "**Срок:** 2027-02-07"} {
+		contains(t, f, s)
+	}
+	contains(t, r.tg.to(denis)[len(r.tg.to(denis))-1].Text, "Наставник записал занятие")
+
+	// Дополнить: тот же файл, без нового файла
+	before := len(r.gh.files)
+	r.click(mentor, "res:2027-02-01:add")
+	r.click(mentor, "res:2027-02-01:add_difficulties")
+	r.say(mentor, "забывает int() перед сложением")
+	f2, _ := r.gh.file("mentor/lessons/2027-02-01.md")
+	contains(t, f2, "_Дополнено 01.02 18:55:_ забывает int() перед сложением")
+	contains(t, f2, "- путает str и int после input()")
+	if len(r.gh.files) != before {
+		t.Fatal("дополнение не должно создавать новый файл")
+	}
+
+	// 21:00 — напоминания нет: анкета заполнена
+	r.tg.reset()
+	r.at(1, "21:00")
+	r.at(2, "10:00")
+	if len(r.tg.msgs) != 0 {
+		t.Fatalf("анкета заполнена — напоминаний нет: %+v", r.tg.msgs)
+	}
+
+	// Отозвать
+	r.click(mentor, "res:2027-02-01:revoke")
+	r.click(mentor, "res:2027-02-01:revoke_yes")
+	if _, ok := r.gh.file("mentor/lessons/2027-02-01.md"); ok {
+		t.Fatal("после отзыва файл должен быть удалён")
+	}
+	contains(t, r.tg.to(denis)[len(r.tg.to(denis))-1].Text, "отозвал")
+}
+
+func TestFixFieldFromPreviewAndBadDate(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "18:55")
+	r.click(mentor, "form:2027-02-01:start")
+	r.click(mentor, "f:t:other")
+	r.say(mentor, "Повторение T01–T02")
+	r.say(mentor, "повторили git")
+	r.click(mentor, "f:p:nodiff")
+	r.say(mentor, "нет")
+	r.click(mentor, "f:p:g1")
+	r.say(mentor, "задание")
+	r.say(mentor, "критерий")
+	r.say(mentor, "31.02")
+	contains(t, r.tg.to(mentor)[len(r.tg.to(mentor))-1].Text, "Не понял дату")
+	r.say(mentor, "10.02")
+	r.click(mentor, "f:fix:grade")
+	r.click(mentor, "f:p:g2")
+	last := r.tg.to(mentor)[len(r.tg.to(mentor))-1]
+	contains(t, last.Text, "Проверьте анкету")
+	contains(t, last.Text, "5. Оценка темы: Частично")
+	contains(t, last.Text, "Срок: 2027-02-10")
+}
+
+func TestFormNotFilledReminders(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "10:00")
+	r.click(denis, "att:2027-02-01:yes")
+	r.click(mentor, "att:2027-02-01:yes")
+	r.at(1, "18:55")
+	r.tg.reset()
+	r.at(1, "21:00")
+	if m := r.tg.to(mentor); len(m) != 1 || !strings.Contains(m[0].Text, "Напоминание") {
+		t.Fatalf("в 21:00 — напоминание: %+v", m)
+	}
+	r.at(2, "10:00")
+	if m := r.tg.to(denis); len(m) != 1 || !strings.Contains(m[0].Text, "не заполнил анкету") {
+		t.Fatalf("во вторник 10:00 — Денису: %+v", m)
+	}
+}
+
+// ---------------------------------------------------------------- доступ и надёжность
+
+func TestStrangersIgnoredAndAccessFlow(t *testing.T) {
+	r := newRig(t)
+	r.b.st.MentorID = 0
+	r.say(999, "/start")
+	if len(r.tg.to(denis)) != 1 {
+		t.Fatal("Денису — запрос доступа")
+	}
+	r.say(999, "/start") // повторный запрос не спамит
+	r.say(999, "привет")
+	if len(r.tg.to(denis)) != 1 {
+		t.Fatal("повторные сообщения постороннего — без уведомлений")
+	}
+	r.click(999, "acc:999:ok") // посторонний не может подтвердить сам себя
+	if r.b.st.MentorID != 0 {
+		t.Fatal("подтверждать может только Денис")
+	}
+	r.click(denis, "acc:999:ok")
+	if r.b.st.MentorID != 999 {
+		t.Fatal("наставник не подключён")
+	}
+	r.tg.reset()
+	r.say(555, "/start") // после подключения наставника — тишина
+	if len(r.tg.msgs) != 0 {
+		t.Fatal("третьи лица игнорируются полностью")
+	}
+}
+
+func TestGitHubOutageRetries(t *testing.T) {
+	r := newRig(t)
+	r.gh.fail = true
+	r.at(1, "10:00")
+	r.click(denis, "att:2027-02-01:no")
+	r.say(denis, "командировка")
+	if len(r.b.st.Outbox) == 0 {
+		t.Fatal("при сбое запись должна остаться в очереди")
+	}
+	r.gh.fail = false
+	r.at(1, "12:00")
+	if len(r.b.st.Outbox) != 0 {
+		t.Fatal("после восстановления очередь должна опустеть")
+	}
+	att, _ := r.gh.file("mentor/attendance.md")
+	contains(t, att, "Денис: командировка")
+}
+
+func TestStaleButtonRejected(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "10:00")
+	r.at(2, "11:00")
+	r.click(denis, "att:2027-02-01:yes")
+	if r.lesson().Mark(RoleStudent).Answer != AnsNone {
+		t.Fatal("кнопка прошлого понедельника не должна менять отметку")
+	}
+}
+
+func TestParseDue(t *testing.T) {
+	cases := map[string]string{"07.02": "2027-02-07", "7.2": "2027-02-07", "05.01": "2028-01-05", "10.02.2027": "2027-02-10"}
+	for in, want := range cases {
+		if got, ok := parseDue(in, "2027-02-01"); !ok || got != want {
+			t.Errorf("%s → %s, %v; ожидалось %s", in, got, ok, want)
+		}
+	}
+	for _, bad := range []string{"31.02", "завтра", "01.01.2020", ""} {
+		if _, ok := parseDue(bad, "2027-02-01"); ok {
+			t.Errorf("%q должно быть ошибкой", bad)
+		}
+	}
+}
+
+func TestLongTextsFitTelegramAndFileKeepsAll(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "18:55")
+	long := strings.Repeat("очень подробное описание задания ", 300) // ~10 000 символов
+	r.click(mentor, "form:2027-02-01:start")
+	r.click(mentor, "f:t:0")
+	r.say(mentor, "прошли")
+	r.click(mentor, "f:p:nodiff")
+	r.click(mentor, "f:p:ai")
+	r.click(mentor, "f:p:g1")
+	r.say(mentor, long)
+	r.click(mentor, "f:p:asis")
+	r.click(mentor, "f:v:2027-02-08")
+	r.click(mentor, "f:send")
+	f, ok := r.gh.file("mentor/lessons/2027-02-01.md")
+	if !ok || !strings.Contains(f, strings.TrimSpace(long)) {
+		t.Fatal("в файл должен попасть полный текст ДЗ")
+	}
+}
+
+func TestAllButtonsWithinTelegramLimits(t *testing.T) {
+	for k, v := range presets {
+		if len("f:p:"+k) > 64 || v == "" {
+			t.Errorf("кнопка %s", k)
+		}
+	}
+	for _, kb := range []Keyboard{resultKeyboard("2027-02-01"), attendanceKeyboard("2027-02-01", &Mark{}, 600),
+		attendanceKeyboard("2027-02-01", &Mark{Answer: AnsYes}, 1000)} {
+		for _, row := range kb {
+			for _, b := range row {
+				if len(b.Data) > 64 {
+					t.Errorf("callback_data %q длиннее 64 байт", b.Data)
+				}
+			}
+		}
+	}
+}
+
+func TestStudentCancelsMentorNotifiedNoForm(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "10:00")
+	r.click(mentor, "att:2027-02-01:yes")
+	r.click(denis, "att:2027-02-01:no")
+	r.say(denis, "командировка")
+	var all []string
+	for _, m := range r.tg.to(mentor) {
+		all = append(all, m.Text)
+	}
+	contains(t, strings.Join(all, "\n"), "Выдать Денису ДЗ без занятия")
+	r.click(mentor, "hw:2027-02-01:skip")
+	r.tg.reset()
+	r.at(1, "17:00")
+	r.at(1, "18:55")
+	r.at(1, "21:00")
+	if len(r.tg.to(mentor)) != 0 {
+		t.Fatal("занятие отменено — ни сводки, ни анкеты")
+	}
+	att, _ := r.gh.file("mentor/attendance.md")
+	contains(t, att, "| отменено |")
+}
+
+func TestMentorNotConnectedYet(t *testing.T) {
+	r := newRig(t)
+	r.b.st.MentorID = 0
+	r.at(1, "10:00")
+	contains(t, r.tg.to(denis)[0].Text, "Наставник ещё не подключён")
+	r.click(denis, "att:2027-02-01:yes")
+	r.at(1, "16:00")
+	contains(t, r.tg.to(denis)[len(r.tg.to(denis))-1].Text, "не подключён")
+	r.at(1, "18:55")
+	if len(r.tg.errors) != 0 {
+		t.Fatal(r.tg.errors)
+	}
+}
+
+func TestUnknownTextWithoutDialog(t *testing.T) {
+	r := newRig(t)
+	r.say(mentor, "привет")
+	contains(t, r.tg.to(mentor)[0].Text, "Не понял")
+}
+
+// Бот читает настоящие ai/STATE.md и PROGRESS.md: формат этих файлов не должен разойтись с регулярками.
+func TestParsesRealRepoFiles(t *testing.T) {
+	state, err1 := os.ReadFile("../ai/STATE.md")
+	progress, err2 := os.ReadFile("../PROGRESS.md")
+	if err1 != nil || err2 != nil {
+		t.Skip("файлы репозитория недоступны")
+	}
+	if reCurrent.FindStringSubmatch(string(state)) == nil {
+		t.Fatal("не нашёл «Текущий пункт» в ai/STATE.md")
+	}
+	if n := len(reRow.FindAllStringSubmatch(string(progress), -1)); n != 120 {
+		t.Fatalf("в PROGRESS.md найдено %d пунктов, ожидалось 120", n)
+	}
+}

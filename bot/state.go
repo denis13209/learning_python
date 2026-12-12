@@ -1,0 +1,214 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+)
+
+// Роли участников.
+const (
+	RoleStudent = "student"
+	RoleMentor  = "mentor"
+)
+
+// Ответ о посещении.
+const (
+	AnsNone = ""
+	AnsYes  = "yes"
+	AnsNo   = "no"
+)
+
+// Mark — отметка одного участника о посещении занятия.
+type Mark struct {
+	Answer     string    `json:"answer"`
+	At         time.Time `json:"at"`
+	Reason     string    `json:"reason,omitempty"`
+	ForceMajor bool      `json:"force_major,omitempty"` // изменено после 16:00
+	Asks       int       `json:"asks"`                  // сколько раз отправлен вопрос
+	LastAsk    time.Time `json:"last_ask"`
+	MsgID      int64     `json:"msg_id,omitempty"` // сообщение с кнопками
+}
+
+// HW — домашнее задание.
+type HW struct {
+	Task     string `json:"task"`
+	Criteria string `json:"criteria"`
+	Due      string `json:"due"` // ГГГГ-ММ-ДД
+}
+
+// Addition — дополнение наставника к полю анкеты.
+type Addition struct {
+	Field string    `json:"field"`
+	Text  string    `json:"text"`
+	At    time.Time `json:"at"`
+}
+
+// Form — анкета о занятии.
+type Form struct {
+	Topic        string     `json:"topic"`
+	Done         string     `json:"done"`
+	Difficulties string     `json:"difficulties"`
+	Plan         string     `json:"plan"`
+	Grade        string     `json:"grade"`
+	HW           *HW        `json:"hw,omitempty"` // nil — без ДЗ
+	HWSet        bool       `json:"hw_set"`       // шаг ДЗ пройден
+	Additions    []Addition `json:"additions,omitempty"`
+	SubmittedAt  time.Time  `json:"submitted_at"`
+	EditedAt     time.Time  `json:"edited_at"`
+}
+
+// Статус записи о занятии в репозитории.
+const (
+	RecNone      = ""
+	RecSubmitted = "submitted" // анкета занятия отправлена
+	RecHWOnly    = "hw_only"   // занятие отменено, ДЗ выдано
+	RecRevoked   = "revoked"   // отозвано наставником
+)
+
+// Lesson — всё о занятии в один понедельник.
+type Lesson struct {
+	Date         string           `json:"date"` // ГГГГ-ММ-ДД
+	Marks        map[string]*Mark `json:"marks"`
+	DeadlineDone bool             `json:"deadline_done"`
+	BriefSent    bool             `json:"brief_sent"`
+	HWOffered    bool             `json:"hw_offered"`
+	FormAsked    bool             `json:"form_asked"`
+	FormReminded bool             `json:"form_reminded"`
+	MissingNoted bool             `json:"missing_noted"`
+	Record       string           `json:"record"`
+	Form         Form             `json:"form"`
+	ResultMsgID  int64            `json:"result_msg_id,omitempty"`
+}
+
+func (l *Lesson) Mark(role string) *Mark {
+	if l.Marks == nil {
+		l.Marks = map[string]*Mark{}
+	}
+	m, ok := l.Marks[role]
+	if !ok {
+		m = &Mark{}
+		l.Marks[role] = m
+	}
+	return m
+}
+
+// Cancelled — кто-то отказался.
+func (l *Lesson) Cancelled() bool {
+	return l.Mark(RoleStudent).Answer == AnsNo || l.Mark(RoleMentor).Answer == AnsNo
+}
+
+// Dialog — что бот ждёт от пользователя текстом или кнопкой.
+type Dialog struct {
+	Kind  string `json:"kind"` // reason, form, hwonly, add, revoke
+	Date  string `json:"date"`
+	Step  string `json:"step"`
+	Field string `json:"field,omitempty"`
+	Fix   bool   `json:"fix,omitempty"` // правка одного поля из предпросмотра
+	Draft *Form  `json:"draft,omitempty"`
+	// Choices — варианты темы, полученные при показе шага (чтобы кнопки не разошлись с текстом).
+	Choices []string `json:"choices,omitempty"`
+}
+
+// WriteOp — отложенная запись в репозиторий (последняя версия для пути побеждает).
+type WriteOp struct {
+	Path    string    `json:"path"`
+	Content string    `json:"content"`
+	Delete  bool      `json:"delete"`
+	Message string    `json:"message"`
+	Tries   int       `json:"tries"`
+	Next    time.Time `json:"next"`
+}
+
+// State — всё состояние бота, хранится в одном JSON-файле.
+type State struct {
+	StudentChat  int64              `json:"student_chat"`
+	MentorID     int64              `json:"mentor_id"`
+	MentorName   string             `json:"mentor_name"`
+	AccessAsked  map[int64]bool     `json:"access_asked"`
+	Lessons      map[string]*Lesson `json:"lessons"`
+	Dialogs      map[int64]*Dialog  `json:"dialogs"`
+	Outbox       []*WriteOp         `json:"outbox"`
+	UpdateOffset int64              `json:"update_offset"`
+	path         string
+	last         []byte
+}
+
+func LoadState(path string) (*State, error) {
+	s := &State{path: path}
+	raw, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if err == nil {
+		if err := json.Unmarshal(raw, s); err != nil {
+			return nil, err
+		}
+	}
+	if s.Lessons == nil {
+		s.Lessons = map[string]*Lesson{}
+	}
+	if s.Dialogs == nil {
+		s.Dialogs = map[int64]*Dialog{}
+	}
+	if s.AccessAsked == nil {
+		s.AccessAsked = map[int64]bool{}
+	}
+	return s, nil
+}
+
+// Save атомарно записывает состояние: временный файл + rename.
+func (s *State) Save() error {
+	raw, err := json.MarshalIndent(s, "", " ")
+	if err != nil {
+		return err
+	}
+	if string(raw) == string(s.last) {
+		return nil // ничего не изменилось — диск не трогаем
+	}
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, s.path); err != nil {
+		return err
+	}
+	s.last = raw
+	return nil
+}
+
+func (s *State) Lesson(date string) *Lesson {
+	l, ok := s.Lessons[date]
+	if !ok {
+		l = &Lesson{Date: date, Marks: map[string]*Mark{}}
+		s.Lessons[date] = l
+	}
+	return l
+}
+
+// SortedDates — даты занятий по возрастанию.
+func (s *State) SortedDates() []string {
+	d := make([]string, 0, len(s.Lessons))
+	for k := range s.Lessons {
+		d = append(d, k)
+	}
+	sort.Strings(d)
+	return d
+}
+
+// Enqueue ставит запись в очередь, заменяя старую запись того же пути.
+func (s *State) Enqueue(op *WriteOp) {
+	for i, o := range s.Outbox {
+		if o.Path == op.Path {
+			s.Outbox[i] = op
+			return
+		}
+	}
+	s.Outbox = append(s.Outbox, op)
+}
