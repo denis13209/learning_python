@@ -31,6 +31,9 @@ type Mark struct {
 	Asks       int       `json:"asks"`                  // сколько раз отправлен вопрос
 	LastAsk    time.Time `json:"last_ask"`
 	MsgID      int64     `json:"msg_id,omitempty"` // сообщение с кнопками
+	// Отложенное уведомление второму участнику об итоговом решении.
+	NotifyAt       time.Time `json:"notify_at"`
+	NotifiedAnswer string    `json:"notified_answer,omitempty"`
 }
 
 // HW — домашнее задание.
@@ -125,14 +128,15 @@ type WriteOp struct {
 
 // State — всё состояние бота, хранится в одном JSON-файле.
 type State struct {
-	StudentChat  int64              `json:"student_chat"`
-	MentorID     int64              `json:"mentor_id"`
-	MentorName   string             `json:"mentor_name"`
-	AccessAsked  map[int64]bool     `json:"access_asked"`
-	Lessons      map[string]*Lesson `json:"lessons"`
-	Dialogs      map[int64]*Dialog  `json:"dialogs"`
-	Outbox       []*WriteOp         `json:"outbox"`
-	UpdateOffset int64              `json:"update_offset"`
+	StudentChat  int64                `json:"student_chat"`
+	MentorID     int64                `json:"mentor_id"`
+	MentorName   string               `json:"mentor_name"`
+	AccessAsked  map[int64]bool       `json:"access_asked"`
+	Lessons      map[string]*Lesson   `json:"lessons"`
+	Dialogs      map[int64]*Dialog    `json:"dialogs"`
+	Outbox       []*WriteOp           `json:"outbox"`
+	UpdateOffset int64                `json:"update_offset"`
+	LastWrite    map[string]time.Time `json:"last_write"`
 	path         string
 	last         []byte
 }
