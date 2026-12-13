@@ -18,6 +18,7 @@ func env(key, def string) string {
 }
 
 func main() {
+	log.SetOutput(redactWriter{os.Stderr}) // токены не попадают даже в логи сервера
 	admin, err := strconv.ParseInt(os.Getenv("ADMIN_ID"), 10, 64)
 	if err != nil || admin == 0 {
 		log.Fatal("ADMIN_ID не задан: Telegram ID Дениса")
@@ -31,10 +32,15 @@ func main() {
 		Repo:        env("GITHUB_REPO", "denis13209/learning_python"),
 		Branch:      env("GITHUB_BRANCH", "main"),
 		StatePath:   env("STATE_PATH", "/var/lib/lessonbot/state.json"),
+		// Дата первого занятия и срок утверждения программы.
+		FirstLesson:      env("FIRST_LESSON", "2027-02-01"),
+		ApprovalDeadline: env("APPROVAL_DEADLINE", "2027-02-10"),
 	}
 	if cfg.BotToken == "" || cfg.GitHubToken == "" {
 		log.Fatal("BOT_TOKEN и GITHUB_TOKEN обязательны")
 	}
+	registerSecret(cfg.BotToken)
+	registerSecret(cfg.GitHubToken)
 	st, err := LoadState(cfg.StatePath)
 	if err != nil {
 		log.Fatalf("состояние %s: %v", cfg.StatePath, err)

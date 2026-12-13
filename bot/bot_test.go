@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -37,25 +38,69 @@ type fakeTG struct {
 	next   int64
 	errors []string
 	docs   []string
+	html   []string // сообщения, отправленные с разметкой HTML
+	// Сбои: down — Telegram отвечает 502 на всё; blocked — эти чаты заблокировали бота (403).
+	down    bool
+	blocked map[int64]bool
+	calls   int
+	byChat  map[int64][]sent
+	// timeline — всё, что видно в чатах, по порядку: сообщения бота, правки сообщений, файлы, действия людей.
+	timeline []event
+}
+
+type event struct {
+	Chat    int64      `json:"chat"`
+	Kind    string     `json:"kind"` // bot, edit, doc, user_text, user_button
+	Text    string     `json:"text"`
+	HTML    bool       `json:"html,omitempty"`
+	Buttons [][]Button `json:"buttons,omitempty"`
+}
+
+func (f *fakeTG) record(e event) {
+	f.mu.Lock()
+	f.timeline = append(f.timeline, e)
+	f.mu.Unlock()
 }
 
 func (f *fakeTG) handler(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.calls++
+	if f.down {
+		w.WriteHeader(502)
+		fmt.Fprint(w, `<html>Bad Gateway</html>`)
+		return
+	}
 	if strings.HasSuffix(r.URL.Path, "/sendDocument") {
 		_ = r.ParseMultipartForm(1 << 20)
 		f.docs = append(f.docs, r.FormValue("caption"))
+		chat, _ := strconv.ParseInt(r.FormValue("chat_id"), 10, 64)
+		f.timeline = append(f.timeline, event{Chat: chat, Kind: "doc", Text: r.FormValue("caption")})
 		fmt.Fprint(w, `{"ok":true,"result":{"message_id":1}}`)
 		return
 	}
 	var p struct {
 		Chat   int64  `json:"chat_id"`
 		Text   string `json:"text"`
+		Parse  string `json:"parse_mode"`
 		Markup struct {
 			KB [][]Button `json:"inline_keyboard"`
 		} `json:"reply_markup"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&p)
+	if f.blocked[p.Chat] {
+		w.WriteHeader(403)
+		fmt.Fprint(w, `{"ok":false,"error_code":403,"description":"Forbidden: bot was blocked by the user"}`)
+		return
+	}
+	// Как настоящий Bot API: разметка HTML должна быть корректной, иначе сообщение отклоняется целиком.
+	if p.Parse == "HTML" {
+		if err := checkTelegramHTML(p.Text); err != nil {
+			json.NewEncoder(w).Encode(map[string]any{"ok": false, "description": "Bad Request: can't parse entities: " + err.Error()})
+			return
+		}
+		f.html = append(f.html, p.Text)
+	}
 	// Ограничения настоящего Bot API: callback_data до 64 байт, текст до 4096 символов.
 	for _, row := range p.Markup.KB {
 		for _, b := range row {
@@ -72,9 +117,17 @@ func (f *fakeTG) handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case strings.HasSuffix(r.URL.Path, "/editMessageText"):
+		f.timeline = append(f.timeline, event{Chat: p.Chat, Kind: "edit", Text: p.Text, Buttons: p.Markup.KB})
+		fmt.Fprint(w, `{"ok":true,"result":true}`)
 	case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+		f.timeline = append(f.timeline, event{Chat: p.Chat, Kind: "bot", Text: p.Text, HTML: p.Parse == "HTML", Buttons: p.Markup.KB})
 		f.next++
 		f.msgs = append(f.msgs, sent{p.Chat, p.Text, p.Markup.KB})
+		if f.byChat == nil {
+			f.byChat = map[int64][]sent{}
+		}
+		f.byChat[p.Chat] = append(f.byChat[p.Chat], sent{p.Chat, p.Text, p.Markup.KB})
 		fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d,"chat":{"id":%d}}}`, f.next, p.Chat)
 	default:
 		fmt.Fprint(w, `{"ok":true,"result":true}`)
@@ -84,18 +137,64 @@ func (f *fakeTG) handler(w http.ResponseWriter, r *http.Request) {
 func (f *fakeTG) to(chat int64) []sent {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var out []sent
-	for _, m := range f.msgs {
-		if m.Chat == chat {
-			out = append(out, m)
-		}
+	return append([]sent(nil), f.byChat[chat]...)
+}
+
+// tail — последние n сообщений чату (без копирования всей истории).
+func (f *fakeTG) tail(chat int64, n int) []sent {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m := f.byChat[chat]
+	if len(m) > n {
+		m = m[len(m)-n:]
 	}
-	return out
+	return append([]sent(nil), m...)
+}
+
+// checkTelegramHTML — упрощённая проверка разметки, как в Bot API: только разрешённые теги, все закрыты по порядку.
+func checkTelegramHTML(s string) error {
+	allowed := map[string]bool{"b": true, "i": true, "code": true, "pre": true, "u": true, "s": true, "a": true}
+	var stack []string
+	for i := 0; i < len(s); i++ {
+		if s[i] == '&' {
+			j := strings.IndexByte(s[i:], ';')
+			if j < 0 || !map[string]bool{"&lt;": true, "&gt;": true, "&amp;": true, "&quot;": true, "&#34;": true, "&#39;": true}[s[i:i+j+1]] {
+				return fmt.Errorf("unsupported entity at %d", i)
+			}
+			continue
+		}
+		if s[i] != '<' {
+			continue
+		}
+		j := strings.IndexByte(s[i:], '>')
+		if j < 0 {
+			return fmt.Errorf("unclosed tag at %d", i)
+		}
+		tag := s[i+1 : i+j]
+		closing := strings.HasPrefix(tag, "/")
+		name := strings.Fields(strings.TrimPrefix(tag, "/"))[0]
+		if !allowed[name] {
+			return fmt.Errorf("unsupported start tag %q", name)
+		}
+		if closing {
+			if len(stack) == 0 || stack[len(stack)-1] != name {
+				return fmt.Errorf("unexpected end tag %q", name)
+			}
+			stack = stack[:len(stack)-1]
+		} else {
+			stack = append(stack, name)
+		}
+		i += j
+	}
+	if len(stack) > 0 {
+		return fmt.Errorf("unclosed %q", stack[len(stack)-1])
+	}
+	return nil
 }
 
 func (f *fakeTG) reset() {
 	f.mu.Lock()
-	f.msgs = nil
+	f.msgs, f.byChat = nil, nil
 	f.mu.Unlock()
 }
 
@@ -106,15 +205,26 @@ type fakeGH struct {
 	files   map[string]string
 	commits []string
 	fail    bool
+	unauth  bool     // токен истёк или отозван: 401
+	expires string   // заголовок GitHub-Authentication-Token-Expiration
+	paths   []string // все запрошенные пути — для проверки, что бот не выходит за свои папки
 }
 
 func (g *fakeGH) handler(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.expires != "" {
+		w.Header().Set("GitHub-Authentication-Token-Expiration", g.expires)
+	}
 	if g.fail {
 		http.Error(w, `{"message":"server error"}`, 500)
 		return
 	}
+	if g.unauth {
+		http.Error(w, `{"message":"Bad credentials"}`, 401)
+		return
+	}
+	g.paths = append(g.paths, r.Method+" "+r.URL.Path)
 	path := strings.TrimPrefix(r.URL.Path, "/repos/"+repo+"/contents/")
 	sha := func(s string) string { return fmt.Sprintf("%x", sha1.Sum([]byte(s))) }
 	switch r.Method {
@@ -196,6 +306,9 @@ func newRig(t *testing.T) *rig {
 	t.Cleanup(ts2.Close)
 	st, _ := LoadState(filepath.Join(t.TempDir(), "state.json"))
 	st.MentorID = mentor
+	// Программа в большинстве тестов уже утверждена: запрос утверждения проверяется отдельными тестами.
+	st.Approval = Approval{Status: ApprovedByMentor, By: "Иван Петров", At: time.Date(2027, 1, 25, 18, 40, 0, 0, msk)}
+	st.MentorName = "Иван Петров"
 	cfg := Config{TelegramAPI: ts1.URL, BotToken: "T", AdminID: denis, GitHubAPI: ts2.URL, GitHubToken: "G",
 		Repo: repo, Branch: "main", StatePath: st.path}
 	r := &rig{t: t, tg: tg, gh: gh}
@@ -223,18 +336,18 @@ func (r *rig) later(d time.Duration) {
 }
 
 func (r *rig) click(from int64, data string) {
+	r.tg.record(event{Chat: from, Kind: "user_button", Text: data})
 	r.upd++
 	r.b.Handle(context.Background(), Update{UpdateID: r.upd, Callback: &tgCallback{ID: "c", From: tgUser{ID: from},
-		Data: data, Message: &tgMessage{MessageID: 1, Chat: struct {
-			ID int64 `json:"id"`
-		}{from}}}})
+		Data: data, Message: &tgMessage{MessageID: 1, Chat: tgChat{ID: from, Type: "private"}}}})
 	r.b.Tick(context.Background())
 }
 
 func (r *rig) say(from int64, text string) {
+	r.tg.record(event{Chat: from, Kind: "user_text", Text: text})
 	r.upd++
 	m := &tgMessage{From: &tgUser{ID: from, FirstName: "X"}, Text: text}
-	m.Chat.ID = from
+	m.Chat.ID, m.Chat.Type = from, "private"
 	r.b.Handle(context.Background(), Update{UpdateID: r.upd, Message: m})
 	r.b.Tick(context.Background())
 }
@@ -253,7 +366,11 @@ func contains(t *testing.T, s, sub string) {
 func TestNoMessagesBefore10AndNotOnOtherDays(t *testing.T) {
 	r := newRig(t)
 	r.at(1, "09:59")
-	r.at(2, "10:00") // вторник
+	if n := len(r.tg.msgs); n != 0 {
+		t.Fatalf("до 10:00 сообщений: %d, ожидалось 0", n)
+	}
+	r = newRig(t)
+	r.at(2, "10:00") // бот впервые запущен во вторник: прошлый понедельник — не его зона ответственности
 	r.at(3, "14:00")
 	if n := len(r.tg.msgs); n != 0 {
 		t.Fatalf("сообщений: %d, ожидалось 0", n)
@@ -367,7 +484,7 @@ func TestDeadlineNotifiesAboutSilent(t *testing.T) {
 	r.tg.reset()
 	r.at(1, "16:00")
 	m := r.tg.to(denis)
-	if len(m) != 1 || !strings.Contains(m[0].Text, "Наставник не ответил") {
+	if len(m) != 1 || !strings.Contains(m[0].Text, "Преподаватель не ответил") {
 		t.Fatalf("Денису — что наставник молчит: %+v", m)
 	}
 }
@@ -383,7 +500,7 @@ func TestMentorCancelsGivesHomeworkWithoutLesson(t *testing.T) {
 	r.say(mentor, "заболел")
 	r.later(61 * time.Second) // уведомление — через минуту, уже с причиной, одним сообщением
 	last := r.tg.to(denis)[len(r.tg.to(denis))-1].Text
-	contains(t, last, "Наставник не сможет")
+	contains(t, last, "Преподаватель не сможет")
 	contains(t, last, "Причина: заболел")
 	r.click(mentor, "hw:2027-02-01:fill")
 	r.say(mentor, "Сделать ветку и PR с прошлым ДЗ")
@@ -452,7 +569,7 @@ func TestLessonFormFlow(t *testing.T) {
 		"## План устранения", "## Оценка темы наставником\n\nЧастично", "**Срок:** 2027-02-07"} {
 		contains(t, f, s)
 	}
-	contains(t, r.tg.to(denis)[len(r.tg.to(denis))-1].Text, "Наставник записал занятие")
+	contains(t, r.tg.to(denis)[len(r.tg.to(denis))-1].Text, "Преподаватель записал занятие")
 
 	// Дополнить: тот же файл, без нового файла
 	before := len(r.gh.files)
@@ -505,7 +622,7 @@ func TestFixFieldFromPreviewAndBadDate(t *testing.T) {
 	last := r.tg.to(mentor)[len(r.tg.to(mentor))-1]
 	contains(t, last.Text, "Проверьте анкету")
 	contains(t, last.Text, "5. Оценка темы: Частично")
-	contains(t, last.Text, "срок 2027-02-10")
+	contains(t, last.Text, "срок 10.02.2027")
 }
 
 func TestFormNotFilledReminders(t *testing.T) {
@@ -633,13 +750,19 @@ func TestParseDue(t *testing.T) {
 func TestLongTextsFitTelegramAndFileKeepsAll(t *testing.T) {
 	r := newRig(t)
 	r.at(1, "18:55")
-	long := strings.Repeat("очень подробное описание задания ", 300) // ~10 000 символов
+	tooLong := strings.Repeat("очень подробное описание задания ", 300) // ~10 000 символов
+	long := strings.Repeat("подробное описание задания ", 120)          // ~3 200 символов — в пределах лимита
 	r.click(mentor, "form:2027-02-01:start")
 	r.click(mentor, "f:t:0")
 	r.say(mentor, "прошли")
 	r.click(mentor, "f:p:nodiff")
 	r.click(mentor, "f:p:ai")
 	r.click(mentor, "f:p:g1")
+	r.say(mentor, tooLong)
+	contains(t, r.tg.to(mentor)[len(r.tg.to(mentor))-1].Text, "Слишком длинный ответ")
+	if d := r.b.st.Dialogs[mentor]; d.Step != "hw_task" {
+		t.Fatal("слишком длинный ответ не принимается, шаг не меняется")
+	}
 	r.say(mentor, long)
 	r.click(mentor, "f:p:asis")
 	r.click(mentor, "f:nomore")
@@ -697,7 +820,7 @@ func TestMentorNotConnectedYet(t *testing.T) {
 	r := newRig(t)
 	r.b.st.MentorID = 0
 	r.at(1, "10:00")
-	contains(t, r.tg.to(denis)[0].Text, "Наставник ещё не подключён")
+	contains(t, r.tg.to(denis)[0].Text, "Преподаватель ещё не подключён")
 	r.click(denis, "att:2027-02-01:yes")
 	r.at(1, "16:00")
 	contains(t, r.tg.to(denis)[len(r.tg.to(denis))-1].Text, "не подключён")

@@ -12,7 +12,7 @@ fi
 export PATH=/usr/local/go/bin:$PATH
 
 echo "Проверяю код тестами…"
-go test ./...
+go test -short ./...  # полный прогон с «годом хаоса» — на машине разработчика: go test ./...
 echo "Собираю…"
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /usr/local/bin/lessonbot .
 
@@ -23,6 +23,11 @@ if [ ! -f /etc/lessonbot/lessonbot.env ]; then
   echo "Заполни /etc/lessonbot/lessonbot.env (nano /etc/lessonbot/lessonbot.env) и запусти скрипт ещё раз."
   exit 0
 fi
+# Секреты: файл читает только root (systemd передаёт значения боту при запуске). При каждом запуске скрипта
+# права выставляются заново — даже если их случайно ослабили.
+chown root:root /etc/lessonbot /etc/lessonbot/lessonbot.env
+chmod 700 /etc/lessonbot
+chmod 600 /etc/lessonbot/lessonbot.env
 install -m 644 deploy/lessonbot.service /etc/systemd/system/lessonbot.service
 systemctl daemon-reload
 systemctl enable --now lessonbot

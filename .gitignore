@@ -24,3 +24,7 @@ allure-report/
 
 # Секреты
 .env
+
+# Сборка бота
+bot/lessonbot
+bot/*.test

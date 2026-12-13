@@ -37,7 +37,7 @@ func bullets(text string) string {
 	for _, ln := range strings.Split(strings.TrimSpace(text), "\n") {
 		ln = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(ln), "-•*"))
 		if ln != "" {
-			out = append(out, "- "+ln)
+			out = append(out, "- "+strings.ReplaceAll(ln, "|", "/"))
 		}
 	}
 	if len(out) == 0 {
@@ -56,6 +56,19 @@ func additionsFor(f *Form, field string) string {
 	return b.String()
 }
 
+// safeMD — текст преподавателя внутри файла: строки, похожие на заголовки или таблицы, экранируются,
+// чтобы не сломать структуру файла, которую читают ИИ-преподаватель и бот.
+func safeMD(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	for i, ln := range lines {
+		t := strings.TrimSpace(ln)
+		if strings.HasPrefix(t, "#") || strings.HasPrefix(t, "|") || strings.HasPrefix(t, "---") {
+			lines[i] = "\\" + t
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
@@ -67,7 +80,7 @@ func renderHW(hw *HW) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "**Срок:** %s · **Заданий:** %d\n", hw.Due, len(hw.Tasks))
 	for i, t := range hw.Tasks {
-		fmt.Fprintf(&b, "\n### Задание %d\n\n%s\n\n**Критерии приёмки:**\n\n", i+1, strings.TrimSpace(t.Text))
+		fmt.Fprintf(&b, "\n### Задание %d\n\n%s\n\n**Критерии приёмки:**\n\n", i+1, safeMD(t.Text))
 		for _, ln := range strings.Split(bullets(t.Criteria), "\n") {
 			b.WriteString("- [ ] " + strings.TrimPrefix(ln, "- ") + "\n")
 		}
@@ -130,6 +143,15 @@ func markCell(m *Mark) string {
 
 // Outcome — итог занятия для журнала.
 func Outcome(l *Lesson) string {
+	if l.Skip != "" {
+		return "не планировалось: " + l.Skip
+	}
+	if l.NotHeld {
+		if l.Record == RecHWOnly {
+			return "не состоялось (бот не работал) — ДЗ выдано"
+		}
+		return "не состоялось (бот не работал)"
+	}
 	if l.Cancelled() {
 		switch l.Record {
 		case RecHWOnly:
@@ -151,15 +173,18 @@ func Outcome(l *Lesson) string {
 
 // RenderAttendance — файл mentor/attendance.md, полностью строится из состояния.
 func RenderAttendance(s *State) string {
-	held, cancelled, byStudent, byMentor, fm := 0, 0, 0, 0, 0
+	held, cancelled, skipped, byStudent, byMentor, fm := 0, 0, 0, 0, 0, 0
 	var rows []string
 	dates := s.SortedDates()
 	for i := len(dates) - 1; i >= 0; i-- {
 		l := s.Lessons[dates[i]]
 		st, mn := l.Mark(RoleStudent), l.Mark(RoleMentor)
-		if l.Cancelled() {
+		switch {
+		case l.Skip != "":
+			skipped++
+		case l.Cancelled() || l.NotHeld:
 			cancelled++
-		} else if l.Record == RecSubmitted {
+		case l.Record == RecSubmitted:
 			held++
 		}
 		if st.Answer == AnsNo {
@@ -187,9 +212,9 @@ func RenderAttendance(s *State) string {
 	}
 	var b strings.Builder
 	b.WriteString("# Посещаемость занятий\n\n> Занятия — по понедельникам в 18:00 МСК. Файл ведёт бот: вручную не редактировать.\n\n")
-	b.WriteString("## Итог\n\n| Проведено | Отменено | Отказы Дениса | Отказы наставника | Изменено после 16:00 |\n|---|---|---|---|---|\n")
-	fmt.Fprintf(&b, "| %d | %d | %d | %d | %d |\n\n", held, cancelled, byStudent, byMentor, fm)
-	b.WriteString("## По датам\n\n| Дата | День | Денис | Наставник | Итог | Причина отказа | Запись |\n|---|---|---|---|---|---|---|\n")
+	b.WriteString("## Итог\n\n| Проведено | Отменено | Не планировалось | Отказы Дениса | Отказы преподавателя | Изменено после 16:00 |\n|---|---|---|---|---|---|\n")
+	fmt.Fprintf(&b, "| %d | %d | %d | %d | %d | %d |\n\n", held, cancelled, skipped, byStudent, byMentor, fm)
+	b.WriteString("## По датам\n\n| Дата | День | Денис | Преподаватель | Итог | Причина отказа | Запись |\n|---|---|---|---|---|---|---|\n")
 	b.WriteString(strings.Join(rows, "\n"))
 	b.WriteString("\n")
 	return b.String()
@@ -210,16 +235,28 @@ func orDash(s string) string {
 	return oneLine(s)
 }
 
+// previewOf — анкета целиком или только ДЗ (если занятия не было).
+func previewOf(hwOnly bool, f *Form) string {
+	if hwOnly {
+		return "ДЗ: " + hwPreview(f)
+	}
+	return FormPreview(f)
+}
+
+func hwPreview(f *Form) string {
+	if f.HW == nil {
+		return "без ДЗ"
+	}
+	var parts []string
+	for i, t := range f.HW.Tasks {
+		parts = append(parts, fmt.Sprintf("Задание %d: %s\nКритерии: %s", i+1, strings.TrimSpace(t.Text), oneLine(t.Criteria)))
+	}
+	return fmt.Sprintf("срок %s\n%s", dmy(f.HW.Due), strings.Join(parts, "\n"))
+}
+
 // FormPreview — текст анкеты для предпросмотра в Telegram.
 func FormPreview(f *Form) string {
-	hw := "без ДЗ"
-	if f.HW != nil {
-		var parts []string
-		for i, t := range f.HW.Tasks {
-			parts = append(parts, fmt.Sprintf("Задание %d: %s\nКритерии: %s", i+1, strings.TrimSpace(t.Text), oneLine(t.Criteria)))
-		}
-		hw = fmt.Sprintf("срок %s\n%s", f.HW.Due, strings.Join(parts, "\n"))
-	}
+	hw := hwPreview(f)
 	return fmt.Sprintf("1. Тема: %s\n2. Что прошли:\n%s\n3. Сложности: %s\n4. План устранения: %s\n5. Оценка темы: %s\n6. ДЗ: %s",
 		f.Topic, f.Done, f.Difficulties, f.Plan, f.Grade, hw)
 }

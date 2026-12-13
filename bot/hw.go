@@ -76,6 +76,14 @@ func validResult(r *HWResult, dir string) error {
 		if t.N != i+1 || strings.TrimSpace(t.Text) == "" || len(t.Files) == 0 {
 			return fmt.Errorf("задание %d: нужны n=%d, text и files", i+1, i+1)
 		}
+		for _, f := range t.Files {
+			if f == "" || strings.HasPrefix(f, "/") || strings.Contains(f, "..") || strings.Contains(f, "\\") {
+				return fmt.Errorf("задание %d: файл %q — нужен путь внутри папки ДЗ", i+1, f)
+			}
+		}
+	}
+	if len(r.Tasks) > 20 {
+		return errors.New("заданий больше 20")
 	}
 	return nil
 }
@@ -139,7 +147,6 @@ func (b *Bot) sendHWReports(ctx context.Context, now time.Time) {
 		if r.Sent || r.Invalid != "" || now.Before(r.NotifyAt) {
 			continue
 		}
-		r.Sent = true
 		var lines []string
 		for _, t := range r.Result.Tasks {
 			lines = append(lines, fmt.Sprintf("Задание %d — %s", t.N, attemptsText(t.Attempts)))
@@ -149,8 +156,13 @@ func (b *Bot) sendHWReports(ctx context.Context, now time.Time) {
 		if s := strings.TrimSpace(r.Result.Summary); s != "" {
 			text += "\n\nИтог: " + s
 		}
+		text += "\n\nПопытка — сколько раз Денис присылал решение, пока оно не прошло все ваши критерии приёмки."
 		kb := Keyboard{{{"📄 Показать решение", "hwr:" + r.Dir + ":show"}}, {{"✍️ Замечание к ДЗ", "hwr:" + r.Dir + ":review"}}}
-		b.send(ctx, RoleMentor, text, kb)
+		if b.send(ctx, RoleMentor, text, kb) == 0 {
+			r.NotifyAt = now.Add(5 * time.Minute) // не доставлено — повторим
+			continue
+		}
+		r.Sent = true
 		if b.st.Copies {
 			b.send(ctx, RoleStudent, "Копия для тебя:\n\n"+text, nil)
 		}
@@ -175,7 +187,7 @@ func (b *Bot) showSolution(ctx context.Context, role, dir string) {
 				b.sendHTML(ctx, chat, "Файл "+html.EscapeString(f)+" не найден в репозитории.", nil)
 				continue
 			}
-			if len([]rune(code)) > 3500 {
+			if len([]rune(html.EscapeString(code))) > 3500 {
 				if err := b.tg.SendDocument(ctx, chat, path.Base(f), []byte(code), "Задание "+fmt.Sprint(t.N)+": "+f); err != nil {
 					log.Printf("sendDocument: %v", err)
 				}
@@ -185,7 +197,7 @@ func (b *Bot) showSolution(ctx context.Context, role, dir string) {
 				html.EscapeString(f), html.EscapeString(code)), nil)
 		}
 		if strings.TrimSpace(t.Output) != "" {
-			out := truncate(t.Output, 1500)
+			out := truncate(t.Output, 700) // после экранирования — не больше 3500 символов
 			b.sendHTML(ctx, chat, fmt.Sprintf("<b>Вывод запуска</b> <code>%s</code>\n<pre>%s</pre>",
 				html.EscapeString(t.Run), html.EscapeString(out)), nil)
 		}
@@ -200,6 +212,10 @@ func (b *Bot) applyReview(ctx context.Context, uid int64, d *Dialog, text string
 	delete(b.st.Dialogs, uid)
 	r := b.st.HWReports[d.Date]
 	if r == nil {
+		return
+	}
+	if len(r.Reviews) >= maxAdditions {
+		b.send(ctx, RoleMentor, "К этому ДЗ уже 50 замечаний — больше нельзя.", nil)
 		return
 	}
 	r.Reviews = append(r.Reviews, Addition{Field: "review", Text: text, At: b.clock()})
@@ -226,30 +242,111 @@ func (b *Bot) sendBrief(ctx context.Context, l *Lesson) {
 	if l.BriefSent || l.Cancelled() {
 		return
 	}
-	l.BriefSent = true
 	md, _, err := b.gh.Get(ctx, "mentor/briefs/"+l.Date+".md")
-	if err != nil {
+	switch {
+	case errors.Is(err, errNotFound):
+		l.BriefSent = true
 		b.send(ctx, RoleMentor, "Сводка к сегодняшнему занятию ещё не готова. Денису сообщено.", nil)
-		b.send(ctx, RoleStudent, "Наставник отметил «Буду», но сводки mentor/briefs/"+l.Date+
-			".md в репозитории нет. Попроси ИИ-преподавателя её дописать и отправь наставнику ссылку вручную.", nil)
+		b.send(ctx, RoleStudent, "Преподаватель отметил «Буду», но сводки mentor/briefs/"+l.Date+
+			".md в репозитории нет. Попроси ИИ-преподавателя её дописать — бот отправит её, как только файл появится.", nil)
+		l.BriefRetryAt = b.clock().Add(5 * time.Minute)
+		return
+	case err != nil:
+		log.Printf("brief: %v", err)
+		l.BriefRetryAt = b.clock().Add(5 * time.Minute) // GitHub недоступен — повторим
 		return
 	}
-	for _, part := range splitHTML(mdToHTML(md), 3800) {
-		b.sendHTML(ctx, b.st.MentorID, part, nil)
-		if b.st.Copies {
+	parts := splitHTML(mdToHTML(md), 3800)
+	for _, part := range parts {
+		if !b.sendHTML(ctx, b.st.MentorID, part, nil) {
+			l.BriefRetryAt = b.clock().Add(5 * time.Minute)
+			return // сводка уйдёт целиком при следующей попытке
+		}
+	}
+	l.BriefSent, l.BriefRetryAt = true, time.Time{}
+	if b.st.Copies {
+		for _, part := range parts {
 			b.sendHTML(ctx, b.cfg.AdminID, part, nil)
 		}
 	}
 }
 
-func (b *Bot) sendHTML(ctx context.Context, chat int64, text string, kb Keyboard) {
-	if chat == 0 {
+// retryBrief — повтор отправки сводки: GitHub был недоступен или файла ещё не было. До начала занятия.
+func (b *Bot) retryBrief(ctx context.Context, l *Lesson, now time.Time) {
+	if l.BriefRetryAt.IsZero() || now.Before(l.BriefRetryAt) || l.Mark(RoleMentor).Answer != AnsYes || minutes(now) >= 18*60 {
 		return
 	}
-	if _, err := b.tg.SendHTML(ctx, chat, text, kb); err != nil {
-		log.Printf("sendHTML: %v", err)
+	if l.BriefSent { // файла не было: проверяем, появился ли
+		if _, _, err := b.gh.Get(ctx, "mentor/briefs/"+l.Date+".md"); err != nil {
+			l.BriefRetryAt = now.Add(5 * time.Minute)
+			return
+		}
+		l.BriefSent = false
+	}
+	b.sendBrief(ctx, l)
+}
+
+// briefChecks — заранее проверить, что сводка к занятию лежит в репозитории: в воскресенье в 21:00
+// и в понедельник в 09:00. Нет — предупредить Дениса, пока есть время.
+func (b *Bot) briefChecks(ctx context.Context, now time.Time) {
+	if b.st.MentorID == 0 {
+		return
+	}
+	min := minutes(now)
+	var date, key string
+	switch {
+	case now.Weekday() == time.Sunday && min >= briefCheckSun:
+		date, key = now.AddDate(0, 0, 1).Format("2006-01-02"), "sun"
+	case now.Weekday() == time.Monday && min >= briefCheckMon && min < askFirst:
+		date, key = now.Format("2006-01-02"), "mon"
+	default:
+		return
+	}
+	if !b.lessonDay(date) {
+		return
+	}
+	l := b.st.Lesson(date)
+	for _, k := range l.BriefChecked {
+		if k == key {
+			return
+		}
+	}
+	_, _, err := b.gh.Get(ctx, "mentor/briefs/"+date+".md")
+	if err != nil && !errors.Is(err, errNotFound) {
+		return // GitHub недоступен — проверим на следующем тике
+	}
+	l.BriefChecked = append(l.BriefChecked, key)
+	if errors.Is(err, errNotFound) {
+		b.send(ctx, RoleStudent, fmt.Sprintf("⚠️ Сводки к занятию %s (mentor/briefs/%s.md) нет в репозитории. "+
+			"В понедельник в 10:00 преподаватель нажмёт «Буду» и должен её получить. Попроси ИИ-преподавателя написать сводку.", dmy(date), date), nil)
 	}
 }
+
+// sendHTML отправляет сообщение с разметкой. Если Telegram не принял разметку (например, ИИ написал в сводке
+// незакрытый **), сообщение уходит обычным текстом — лучше без жирного, чем никак. false — не доставлено.
+func (b *Bot) sendHTML(ctx context.Context, chat int64, text string, kb Keyboard) bool {
+	if chat == 0 {
+		return false
+	}
+	text = redact(text)
+	_, err := b.tg.SendHTML(ctx, chat, text, kb)
+	if err != nil && strings.Contains(err.Error(), "parse entities") {
+		_, err = b.tg.Send(ctx, chat, fitMessage(html.UnescapeString(reTag.ReplaceAllString(text, ""))), kb)
+	}
+	if err != nil {
+		log.Printf("sendHTML: %v", err)
+		if strings.Contains(err.Error(), "Forbidden") {
+			if chat == b.st.MentorID {
+				b.markBlocked(ctx, RoleMentor)
+			}
+			return true // повторять бессмысленно
+		}
+		return false
+	}
+	return true
+}
+
+var reTag = regexp.MustCompile(`<[^>]+>`)
 
 var (
 	reBold = regexp.MustCompile(`\*\*(.+?)\*\*`)
@@ -279,7 +376,7 @@ func mdToHTML(md string) string {
 		switch {
 		case strings.HasPrefix(t, "#"):
 			e = "<b>" + strings.TrimSpace(strings.TrimLeft(e, "#")) + "</b>"
-		case strings.HasPrefix(t, "&gt; "):
+		case strings.HasPrefix(t, "> "):
 			e = "<i>" + strings.TrimPrefix(e, "&gt; ") + "</i>"
 		case strings.HasPrefix(t, "- "):
 			e = "• " + strings.TrimPrefix(e, "- ")

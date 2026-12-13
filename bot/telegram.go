@@ -35,13 +35,17 @@ type tgUser struct {
 	Username  string `json:"username"`
 }
 
+type tgChat struct {
+	ID   int64  `json:"id"`
+	Type string `json:"type"` // private, group, supergroup, channel
+}
+
 type tgMessage struct {
 	MessageID int64   `json:"message_id"`
 	From      *tgUser `json:"from"`
-	Chat      struct {
-		ID int64 `json:"id"`
-	} `json:"chat"`
-	Text string `json:"text"`
+	Chat      tgChat  `json:"chat"`
+	Date      int64   `json:"date"` // время отправки по часам Telegram (Unix)
+	Text      string  `json:"text"`
 }
 
 type tgCallback struct {
@@ -75,7 +79,8 @@ func (t *Telegram) call(ctx context.Context, method string, payload any, out any
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := t.client.Do(req)
 	if err != nil {
-		return err
+		// Ошибка сети содержит URL, а в URL — токен бота: наружу уходит только текст без токена.
+		return fmt.Errorf("telegram %s: %s", method, redact(err.Error()))
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
@@ -147,7 +152,7 @@ func (t *Telegram) SendDocument(ctx context.Context, chat int64, name string, da
 	req.Header.Set("Content-Type", w.FormDataContentType())
 	resp, err := t.client.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("telegram sendDocument: %s", redact(err.Error()))
 	}
 	defer resp.Body.Close()
 	var r apiResp
