@@ -61,16 +61,27 @@ func oneLine(s string) string {
 }
 
 func renderHW(hw *HW) string {
-	if hw == nil {
+	if hw == nil || len(hw.Tasks) == 0 {
 		return "Без ДЗ."
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "**Задание:** %s\n\n**Критерии приёмки:**\n\n", strings.TrimSpace(hw.Task))
-	for _, ln := range strings.Split(bullets(hw.Criteria), "\n") {
-		b.WriteString("- [ ] " + strings.TrimPrefix(ln, "- ") + "\n")
+	fmt.Fprintf(&b, "**Срок:** %s · **Заданий:** %d\n", hw.Due, len(hw.Tasks))
+	for i, t := range hw.Tasks {
+		fmt.Fprintf(&b, "\n### Задание %d\n\n%s\n\n**Критерии приёмки:**\n\n", i+1, strings.TrimSpace(t.Text))
+		for _, ln := range strings.Split(bullets(t.Criteria), "\n") {
+			b.WriteString("- [ ] " + strings.TrimPrefix(ln, "- ") + "\n")
+		}
 	}
-	fmt.Fprintf(&b, "\n**Срок:** %s", hw.Due)
-	return b.String()
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// hwList — задания ДЗ коротким списком для Telegram.
+func hwList(hw *HW) string {
+	var out []string
+	for i, t := range hw.Tasks {
+		out = append(out, fmt.Sprintf("%d) %s", i+1, oneLine(t.Text)))
+	}
+	return strings.Join(out, "\n")
 }
 
 // RenderLesson — файл mentor/lessons/ГГГГ-ММ-ДД.md.
@@ -203,7 +214,11 @@ func orDash(s string) string {
 func FormPreview(f *Form) string {
 	hw := "без ДЗ"
 	if f.HW != nil {
-		hw = fmt.Sprintf("%s\nКритерии: %s\nСрок: %s", f.HW.Task, oneLine(f.HW.Criteria), f.HW.Due)
+		var parts []string
+		for i, t := range f.HW.Tasks {
+			parts = append(parts, fmt.Sprintf("Задание %d: %s\nКритерии: %s", i+1, strings.TrimSpace(t.Text), oneLine(t.Criteria)))
+		}
+		hw = fmt.Sprintf("срок %s\n%s", f.HW.Due, strings.Join(parts, "\n"))
 	}
 	return fmt.Sprintf("1. Тема: %s\n2. Что прошли:\n%s\n3. Сложности: %s\n4. План устранения: %s\n5. Оценка темы: %s\n6. ДЗ: %s",
 		f.Topic, f.Done, f.Difficulties, f.Plan, f.Grade, hw)

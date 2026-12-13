@@ -9,10 +9,11 @@ import (
 	"time"
 )
 
-// Роли участников.
+// Роли участников. Управляет ботом только ученик (администратор).
 const (
 	RoleStudent = "student"
 	RoleMentor  = "mentor"
+	// RoleObserver = "observer" // наблюдатель: только просмотр сводок и отчётов. Заготовка, пока выключена.
 )
 
 // Ответ о посещении.
@@ -36,11 +37,16 @@ type Mark struct {
 	NotifiedAnswer string    `json:"notified_answer,omitempty"`
 }
 
-// HW — домашнее задание.
-type HW struct {
-	Task     string `json:"task"`
+// HWTask — одно задание из ДЗ.
+type HWTask struct {
+	Text     string `json:"text"`
 	Criteria string `json:"criteria"`
-	Due      string `json:"due"` // ГГГГ-ММ-ДД
+}
+
+// HW — домашнее задание: одно или несколько заданий и общий срок.
+type HW struct {
+	Tasks []HWTask `json:"tasks"`
+	Due   string   `json:"due"` // ГГГГ-ММ-ДД
 }
 
 // Addition — дополнение наставника к полю анкеты.
@@ -137,6 +143,9 @@ type State struct {
 	Outbox       []*WriteOp           `json:"outbox"`
 	UpdateOffset int64                `json:"update_offset"`
 	LastWrite    map[string]time.Time `json:"last_write"`
+	Copies       bool                 `json:"copies"` // копии сводки и отчётов о ДЗ Денису
+	HWReports    map[string]*HWReport `json:"hw_reports"`
+	LastHWPoll   time.Time            `json:"last_hw_poll"`
 	path         string
 	last         []byte
 }

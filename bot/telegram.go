@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -109,6 +111,53 @@ func (t *Telegram) Send(ctx context.Context, chat int64, text string, kb Keyboar
 	var m tgMessage
 	err := t.call(ctx, "sendMessage", p, &m)
 	return m.MessageID, err
+}
+
+// SendHTML — сообщение с разметкой HTML (жирный, код). Текст должен быть уже экранирован.
+func (t *Telegram) SendHTML(ctx context.Context, chat int64, html string, kb Keyboard) (int64, error) {
+	p := map[string]any{"chat_id": chat, "text": html, "parse_mode": "HTML", "disable_web_page_preview": true}
+	if kb != nil {
+		p["reply_markup"] = markup(kb)
+	}
+	var m tgMessage
+	err := t.call(ctx, "sendMessage", p, &m)
+	return m.MessageID, err
+}
+
+// SendDocument отправляет файл (например, длинный код, который не помещается в сообщение).
+func (t *Telegram) SendDocument(ctx context.Context, chat int64, name string, data []byte, caption string) error {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	_ = w.WriteField("chat_id", strconv.FormatInt(chat, 10))
+	_ = w.WriteField("caption", caption)
+	fw, err := w.CreateFormFile("document", name)
+	if err != nil {
+		return err
+	}
+	if _, err := fw.Write(data); err != nil {
+		return err
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.base+"/sendDocument", &buf)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	resp, err := t.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var r apiResp
+	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
+		return err
+	}
+	if !r.OK {
+		return fmt.Errorf("telegram sendDocument: %s", r.Description)
+	}
+	return nil
 }
 
 // Edit меняет текст и кнопки ранее отправленного сообщения.

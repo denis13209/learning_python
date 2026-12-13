@@ -36,11 +36,18 @@ type fakeTG struct {
 	msgs   []sent
 	next   int64
 	errors []string
+	docs   []string
 }
 
 func (f *fakeTG) handler(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if strings.HasSuffix(r.URL.Path, "/sendDocument") {
+		_ = r.ParseMultipartForm(1 << 20)
+		f.docs = append(f.docs, r.FormValue("caption"))
+		fmt.Fprint(w, `{"ok":true,"result":{"message_id":1}}`)
+		return
+	}
 	var p struct {
 		Chat   int64  `json:"chat_id"`
 		Text   string `json:"text"`
@@ -114,7 +121,27 @@ func (g *fakeGH) handler(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		c, ok := g.files[path]
 		if !ok {
-			http.Error(w, `{"message":"Not Found"}`, 404)
+			// каталог: перечислить содержимое, как GitHub Contents API
+			seen := map[string]string{}
+			for k := range g.files {
+				if rest, found := strings.CutPrefix(k, path+"/"); found {
+					name, _, deeper := strings.Cut(rest, "/")
+					if deeper {
+						seen[name] = "dir"
+					} else if seen[name] == "" {
+						seen[name] = "file"
+					}
+				}
+			}
+			if len(seen) == 0 {
+				http.Error(w, `{"message":"Not Found"}`, 404)
+				return
+			}
+			var list []map[string]string
+			for n, typ := range seen {
+				list = append(list, map[string]string{"name": n, "type": typ})
+			}
+			json.NewEncoder(w).Encode(list)
 			return
 		}
 		json.NewEncoder(w).Encode(map[string]string{"sha": sha(c), "content": base64.StdEncoding.EncodeToString([]byte(c))})
@@ -361,6 +388,7 @@ func TestMentorCancelsGivesHomeworkWithoutLesson(t *testing.T) {
 	r.click(mentor, "hw:2027-02-01:fill")
 	r.say(mentor, "Сделать ветку и PR с прошлым ДЗ")
 	r.say(mentor, "PR открыт\nописание по шаблону")
+	r.click(mentor, "f:nomore")
 	r.click(mentor, "f:v:2027-02-08")
 	r.click(mentor, "f:send")
 	f, ok := r.gh.file("mentor/lessons/2027-02-01.md")
@@ -392,6 +420,7 @@ func fillForm(r *rig) {
 	r.click(mentor, "f:p:g2")
 	r.say(mentor, "Калькулятор стажа: ввод лет и месяцев, вывод итога")
 	r.click(mentor, "f:p:asis")
+	r.click(mentor, "f:nomore")
 	r.say(mentor, "07.02")
 }
 
@@ -400,11 +429,11 @@ func TestLessonFormFlow(t *testing.T) {
 	r.at(1, "10:00")
 	r.click(denis, "att:2027-02-01:yes")
 	r.click(mentor, "att:2027-02-01:yes")
+	contains(t, r.tg.to(mentor)[len(r.tg.to(mentor))-1].Text, "сводка") // сводка — сразу после «Буду»
 	r.tg.reset()
 	r.at(1, "17:00")
-	contains(t, r.tg.to(mentor)[0].Text, "mentor/briefs/2027-02-01.md")
 	r.at(1, "18:55")
-	if m := r.tg.to(mentor); len(m) != 2 || !strings.Contains(m[1].Text, "Заполните анкету") {
+	if m := r.tg.to(mentor); len(m) != 1 || !strings.Contains(m[0].Text, "Заполните анкету") {
 		t.Fatalf("в 18:55 — анкета наставнику: %+v", m)
 	}
 	if len(r.tg.to(denis)) != 0 {
@@ -467,6 +496,7 @@ func TestFixFieldFromPreviewAndBadDate(t *testing.T) {
 	r.click(mentor, "f:p:g1")
 	r.say(mentor, "задание")
 	r.say(mentor, "критерий")
+	r.click(mentor, "f:nomore")
 	r.say(mentor, "31.02")
 	contains(t, r.tg.to(mentor)[len(r.tg.to(mentor))-1].Text, "Не понял дату")
 	r.say(mentor, "10.02")
@@ -475,7 +505,7 @@ func TestFixFieldFromPreviewAndBadDate(t *testing.T) {
 	last := r.tg.to(mentor)[len(r.tg.to(mentor))-1]
 	contains(t, last.Text, "Проверьте анкету")
 	contains(t, last.Text, "5. Оценка темы: Частично")
-	contains(t, last.Text, "Срок: 2027-02-10")
+	contains(t, last.Text, "срок 2027-02-10")
 }
 
 func TestFormNotFilledReminders(t *testing.T) {
@@ -503,9 +533,12 @@ func TestFormNotFilledReminders(t *testing.T) {
 	if len(m) != 2 || !strings.Contains(m[1].Text, "КРИТИЧНО") || len(m[1].KB) == 0 {
 		t.Fatalf("во вторник 10:00 — критическое напоминание с кнопкой: %+v", m)
 	}
+	if d := r.tg.to(denis); len(d) != 1 || !strings.Contains(d[0].Text, "Свяжись с ним") {
+		t.Fatalf("Денису — сразу сообщение, что анкета не заполнена: %+v", d)
+	}
 	r.at(2, "15:00")
-	if len(r.tg.to(mentor)) != 2 || len(r.tg.to(denis)) != 0 {
-		t.Fatal("критическое — один раз и только наставнику; ученик анкету не заполняет")
+	if len(r.tg.to(mentor)) != 2 || len(r.tg.to(denis)) != 1 {
+		t.Fatal("критическое — один раз")
 	}
 	// Наставник может заполнить анкету позже кнопкой из напоминания
 	r.click(mentor, "form:2027-02-01:start")
@@ -538,13 +571,14 @@ func TestStrangersIgnoredAndAccessFlow(t *testing.T) {
 	if len(r.tg.to(denis)) != 1 {
 		t.Fatal("повторные сообщения постороннего — без уведомлений")
 	}
-	r.click(999, "acc:999:ok") // посторонний не может подтвердить сам себя
+	r.click(999, "acc:999:mentor") // посторонний не может подтвердить сам себя
 	if r.b.st.MentorID != 0 {
 		t.Fatal("подтверждать может только Денис")
 	}
-	r.click(denis, "acc:999:ok")
-	if r.b.st.MentorID != 999 {
-		t.Fatal("наставник не подключён")
+	r.click(denis, "acc:999:mentor")
+	r.say(denis, "Иван Петров")
+	if r.b.st.MentorID != 999 || r.b.st.MentorName != "Иван Петров" {
+		t.Fatalf("наставник не подключён с именем: %d %q", r.b.st.MentorID, r.b.st.MentorName)
 	}
 	r.tg.reset()
 	r.say(555, "/start") // после подключения наставника — тишина
@@ -608,6 +642,7 @@ func TestLongTextsFitTelegramAndFileKeepsAll(t *testing.T) {
 	r.click(mentor, "f:p:g1")
 	r.say(mentor, long)
 	r.click(mentor, "f:p:asis")
+	r.click(mentor, "f:nomore")
 	r.click(mentor, "f:v:2027-02-08")
 	r.click(mentor, "f:send")
 	f, ok := r.gh.file("mentor/lessons/2027-02-01.md")
@@ -746,5 +781,213 @@ func TestFloodIsBounded(t *testing.T) {
 	raw, _ := json.Marshal(r.b.st)
 	if len(raw) > 20000 {
 		t.Fatalf("состояние разрослось до %d байт", len(raw))
+	}
+}
+
+// ---------------------------------------------------------------- сводка, ДЗ из нескольких заданий, отчёт о решённом ДЗ
+
+func TestBriefOnMentorYesOnceAndCopies(t *testing.T) {
+	r := newRig(t)
+	r.gh.files["mentor/briefs/2027-02-01.md"] = "# К занятию 2027-02-01\n\n**Вердикт по теме:** T02 — пройдена\n- понятия 3/3 <ok>\n"
+	r.b.st.Copies = true
+	r.at(1, "10:00")
+	r.click(mentor, "att:2027-02-01:yes")
+	m := r.tg.to(mentor)
+	last := m[len(m)-1].Text
+	contains(t, last, "<b>Вердикт по теме:</b> T02 — пройдена")
+	contains(t, last, "• понятия 3/3 &lt;ok&gt;")
+	if d := r.tg.to(denis); !strings.Contains(d[len(d)-1].Text, "Вердикт") {
+		t.Fatal("при включённых копиях Денис получает ту же сводку")
+	}
+	n := len(r.tg.to(mentor))
+	r.later(10 * time.Second)
+	r.click(mentor, "att:2027-02-01:no")
+	r.later(10 * time.Second)
+	r.click(mentor, "att:2027-02-01:yes")
+	if len(r.tg.to(mentor)) != n+1 { // +1: просьба указать причину
+		t.Fatalf("сводка отправляется один раз: было %d, стало %d", n, len(r.tg.to(mentor)))
+	}
+}
+
+func TestBriefMissingAlertsStudent(t *testing.T) {
+	r := newRig(t)
+	delete(r.gh.files, "mentor/briefs/2027-02-01.md")
+	r.at(1, "10:00")
+	r.click(mentor, "att:2027-02-01:yes")
+	contains(t, r.tg.to(denis)[len(r.tg.to(denis))-1].Text, "сводки mentor/briefs/2027-02-01.md")
+}
+
+func TestMultiTaskHomeworkInLessonFile(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "18:55")
+	r.click(mentor, "form:2027-02-01:start")
+	r.click(mentor, "f:t:1")
+	r.say(mentor, "прошли")
+	r.click(mentor, "f:p:nodiff")
+	r.click(mentor, "f:p:ai")
+	r.click(mentor, "f:p:g1")
+	r.say(mentor, "Посчитать стаж")
+	r.say(mentor, "вывод по образцу")
+	r.click(mentor, "f:more")
+	r.say(mentor, "Найти дубликаты")
+	r.click(mentor, "f:p:asis")
+	r.click(mentor, "f:nomore")
+	r.click(mentor, "f:v:2027-02-08")
+	r.click(mentor, "f:send")
+	f, _ := r.gh.file("mentor/lessons/2027-02-01.md")
+	contains(t, f, "**Заданий:** 2")
+	contains(t, f, "### Задание 1\n\nПосчитать стаж")
+	contains(t, f, "### Задание 2\n\nНайти дубликаты")
+}
+
+func putResult(r *rig, dir string, tasks int) {
+	res := HWResult{Lesson: dir, AcceptedAt: "04.02.2027 21:10", Summary: "Задание 2: путал str и int, закрыли подводящими задачами."}
+	for i := 1; i <= tasks; i++ {
+		res.Tasks = append(res.Tasks, HWResultTask{N: i, Text: fmt.Sprintf("Текст задания %d", i),
+			Files: []string{fmt.Sprintf("task_%d.py", i)}, Run: fmt.Sprintf("python task_%d.py", i), Output: "ok", Attempts: i})
+		r.gh.files[fmt.Sprintf("homework/%s/task_%d.py", dir, i)] = fmt.Sprintf("print('задание %d')  # a < b", i)
+	}
+	raw, _ := json.Marshal(res)
+	r.gh.files["homework/"+dir+"/result.json"] = string(raw)
+}
+
+func TestHomeworkReportWindows(t *testing.T) {
+	r := newRig(t)
+	r.at(4, "21:10") // четверг, ДЗ принято после 20:00
+	putResult(r, "2027-02-01", 2)
+	r.later(5 * time.Minute)
+	if len(r.tg.to(mentor)) != 0 {
+		t.Fatal("после 20:00 — не беспокоить")
+	}
+	r.at(5, "10:00")
+	if len(r.tg.to(mentor)) != 0 {
+		t.Fatal("в 10:00 ещё рано — отчёт в 10:01")
+	}
+	r.at(5, "10:01")
+	m := r.tg.to(mentor)
+	if len(m) != 1 {
+		t.Fatalf("в 10:01 — один отчёт: %+v", m)
+	}
+	contains(t, m[0].Text, "все задания (2) приняты")
+	contains(t, m[0].Text, "Задание 2 — с 2-й попытки")
+	contains(t, m[0].Text, "Итог: Задание 2: путал str и int")
+	r.at(5, "12:00")
+	if len(r.tg.to(mentor)) != 1 {
+		t.Fatal("отчёт — один раз")
+	}
+}
+
+func TestHomeworkReportDaytimeAndNight(t *testing.T) {
+	r := newRig(t)
+	r.at(4, "15:00")
+	putResult(r, "2027-02-01", 1)
+	r.later(5 * time.Minute)
+	if len(r.tg.to(mentor)) != 1 {
+		t.Fatal("днём — отчёт при ближайшей проверке, не позже чем через 5 минут")
+	}
+	r.at(5, "03:00") // ночью принято ещё одно ДЗ
+	putResult(r, "2027-01-25", 1)
+	r.at(5, "03:10")
+	r.at(5, "10:00")
+	if len(r.tg.to(mentor)) != 1 {
+		t.Fatal("ночное ДЗ — не раньше 10:01")
+	}
+	r.at(5, "10:01")
+	if len(r.tg.to(mentor)) != 2 {
+		t.Fatal("ночное ДЗ — в 10:01")
+	}
+}
+
+func TestShowSolutionAndReview(t *testing.T) {
+	r := newRig(t)
+	r.at(4, "15:00")
+	putResult(r, "2027-02-01", 2)
+	r.gh.files["homework/2027-02-01/task_2.py"] = strings.Repeat("x = 1\n", 1000) // длинный код — файлом
+	r.later(5 * time.Minute)
+	r.tg.reset()
+	r.click(mentor, "hwr:2027-02-01:show")
+	var all []string
+	for _, m := range r.tg.to(mentor) {
+		all = append(all, m.Text)
+	}
+	text := strings.Join(all, "\n---\n")
+	contains(t, text, "<b>Задание 1</b>\nТекст задания 1")
+	contains(t, text, "<pre><code class=\"language-python\">print(&#39;задание 1&#39;)  # a &lt; b</code></pre>")
+	contains(t, text, "<b>Задание 2</b>")
+	if len(r.tg.docs) != 1 {
+		t.Fatalf("длинный код — одним файлом: %v", r.tg.docs)
+	}
+	if strings.Index(text, "Задание 1") > strings.Index(text, "Задание 2") {
+		t.Fatal("сначала задание 1, потом задание 2")
+	}
+	r.click(mentor, "hwr:2027-02-01:review")
+	r.say(mentor, "В задании 1 нет обработки пустого ввода")
+	r.later(31 * time.Second)
+	f, ok := r.gh.file("homework/2027-02-01/review.md")
+	if !ok {
+		t.Fatal("замечание не записано в репозиторий")
+	}
+	contains(t, f, "нет обработки пустого ввода")
+	contains(t, r.tg.to(denis)[len(r.tg.to(denis))-1].Text, "оставил замечание")
+}
+
+func TestInvalidResultReportedOnceThenFixed(t *testing.T) {
+	r := newRig(t)
+	r.at(4, "15:00")
+	r.gh.files["homework/2027-02-01/result.json"] = "{не json"
+	r.later(5 * time.Minute)
+	r.later(5 * time.Minute)
+	if d := r.tg.to(denis); len(d) != 1 || !strings.Contains(d[0].Text, "с ошибкой") {
+		t.Fatalf("об ошибке формата — один раз Денису: %+v", d)
+	}
+	putResult(r, "2027-02-01", 1)
+	r.later(5 * time.Minute)
+	if len(r.tg.to(mentor)) != 1 {
+		t.Fatal("после исправления отчёт уходит наставнику")
+	}
+}
+
+func TestMentorHasNoAdminCommands(t *testing.T) {
+	r := newRig(t)
+	r.say(mentor, "/copies on")
+	r.say(mentor, "/mentor_remove")
+	r.say(mentor, "/status")
+	if r.b.st.Copies || r.b.st.MentorID != mentor {
+		t.Fatal("управление ботом — только у владельца")
+	}
+	contains(t, r.tg.to(mentor)[0].Text, "только владельцу")
+}
+
+func TestNextWindow(t *testing.T) {
+	at := func(hhmm string) time.Time {
+		x, _ := time.ParseInLocation("2006-01-02 15:04", "2027-02-04 "+hhmm, msk)
+		return x
+	}
+	cases := map[string]string{"09:59": "2027-02-04 10:01", "10:00": "2027-02-04 10:00", "19:59": "2027-02-04 19:59",
+		"20:00": "2027-02-05 10:01", "23:30": "2027-02-05 10:01", "00:10": "2027-02-04 10:01"}
+	for in, want := range cases {
+		if got := nextWindow(at(in)).Format("2006-01-02 15:04"); got != want {
+			t.Errorf("%s → %s, ожидалось %s", in, got, want)
+		}
+	}
+}
+
+// Сводки читаются в Telegram: в шаблоне и в первой сводке не должно быть таблиц, и они должны влезать в сообщения.
+func TestBriefTemplateIsTelegramFriendly(t *testing.T) {
+	for _, p := range []string{"../mentor/briefs/_TEMPLATE.md", "../mentor/briefs/2027-02-01.md"} {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Skip("файлы репозитория недоступны")
+		}
+		for _, ln := range strings.Split(string(raw), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(ln), "|") {
+				t.Fatalf("%s: таблица в сводке — в Telegram она не читается: %q", p, ln)
+			}
+		}
+		for _, part := range splitHTML(mdToHTML(string(raw)), 3800) {
+			if len([]rune(part)) > 4096 {
+				t.Fatalf("%s: часть длиннее лимита Telegram", p)
+			}
+		}
 	}
 }
