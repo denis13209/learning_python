@@ -77,6 +77,18 @@ func (g *GitHub) Get(ctx context.Context, path string) (string, string, error) {
 	return string(data), f.SHA, err
 }
 
+type ghEntry struct {
+	Name string `json:"name"`
+	Type string `json:"type"` // file / dir
+}
+
+// List возвращает содержимое каталога; errNotFound, если каталога нет.
+func (g *GitHub) List(ctx context.Context, path string) ([]ghEntry, error) {
+	var e []ghEntry
+	err := g.do(ctx, http.MethodGet, path, nil, &e)
+	return e, err
+}
+
 // Put создаёт или обновляет файл. Если содержимое не изменилось — ничего не делает.
 func (g *GitHub) Put(ctx context.Context, path, content, message string) error {
 	old, sha, err := g.Get(ctx, path)

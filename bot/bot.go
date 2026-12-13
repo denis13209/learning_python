@@ -27,8 +27,6 @@ const (
 	askFirst      = 10*60 + 0
 	askRepeat     = 14*60 + 0
 	changeLimit   = 16*60 + 0
-	briefAt       = 17*60 + 0
-	lessonStart   = 18*60 + 0
 	formAt        = 18*60 + 55
 	formRemind    = 20*60 + 0
 	nextDayNotice = 10*60 + 0
@@ -184,8 +182,12 @@ func (b *Bot) Tick(ctx context.Context) {
 				"Без неё Денис не получил ДЗ, а ИИ-преподаватель — ваши сложности и план устранения. "+
 				"Заполнить — около 3 минут.", dmy(yesterday)),
 				Keyboard{{{"📝 Заполнить анкету", "form:" + yesterday + ":start"}}})
+			b.send(ctx, RoleStudent, fmt.Sprintf("‼️ Наставник не заполнил анкету о занятии %s, хотя получил напоминания в 18:55 "+
+				"и 20:00. Сейчас ему отправлено критическое напоминание. Свяжись с ним и уточни, в чём дело.", dmy(yesterday)), nil)
 		}
 	}
+	b.pollHomework(ctx, now)
+	b.sendHWReports(ctx, now)
 	b.flush(ctx)
 	b.save()
 }
@@ -213,15 +215,6 @@ func (b *Bot) mondayActions(ctx context.Context, l *Lesson, now time.Time, min i
 			}
 		}
 		b.writeAttendance()
-	}
-	if min >= briefAt && min < lessonStart && !l.BriefSent && l.Mark(RoleMentor).Answer == AnsYes && !l.Cancelled() {
-		l.BriefSent = true
-		path := "mentor/briefs/" + l.Date + ".md"
-		link := b.fileURL(path)
-		if _, _, err := b.gh.Get(ctx, path); err != nil {
-			link = fmt.Sprintf("https://github.com/%s/tree/%s/mentor/briefs", b.cfg.Repo, b.cfg.Branch)
-		}
-		b.send(ctx, RoleMentor, "Сводка к сегодняшнему занятию (3–5 минут чтения):\n"+link, nil)
 	}
 	if min >= formAt && !l.FormAsked && !l.Cancelled() && b.st.MentorID != 0 && l.Record != RecSubmitted {
 		l.FormAsked = true
@@ -324,8 +317,12 @@ func (b *Bot) handleStranger(ctx context.Context, m *tgMessage) {
 	b.st.AccessAsked[m.From.ID] = true
 	name := strings.TrimSpace(m.From.FirstName + " @" + m.From.Username)
 	id := strconv.FormatInt(m.From.ID, 10)
-	b.send(ctx, RoleStudent, fmt.Sprintf("Запрос доступа к боту: %s (id %s). Сделать наставником?", name, id),
-		Keyboard{{{"✅ Сделать наставником", "acc:" + id + ":ok"}, {"Отклонить", "acc:" + id + ":no"}}})
+	b.send(ctx, RoleStudent, fmt.Sprintf("Запрос доступа к боту: %s (id %s). Какую роль дать?", name, id),
+		Keyboard{
+			{{"👨‍🏫 Преподаватель", "acc:" + id + ":mentor"}},
+			// {{"👀 Наблюдатель", "acc:" + id + ":observer"}}, // заготовка роли «наблюдатель», пока выключена
+			{{"Отклонить", "acc:" + id + ":no"}},
+		})
 	if _, err := b.tg.Send(ctx, m.Chat.ID, "Запрос отправлен владельцу бота. Дождитесь подтверждения.", nil); err != nil {
 		log.Printf("stranger reply: %v", err)
 	}
@@ -346,8 +343,16 @@ func (b *Bot) handleText(ctx context.Context, role string, m *tgMessage) {
 	case strings.HasPrefix(text, "/start"), strings.HasPrefix(text, "/help"):
 		b.send(ctx, role, helpText(role), nil)
 		return
-	case strings.HasPrefix(text, "/status"):
+	case strings.HasPrefix(text, "/status") && role == RoleStudent:
 		b.send(ctx, role, b.statusText(), nil)
+		return
+	case strings.HasPrefix(text, "/copies") && role == RoleStudent:
+		b.st.Copies = strings.Contains(text, "on")
+		state := "выключены"
+		if b.st.Copies {
+			state = "включены: ты получаешь копии сводки и отчётов о ДЗ, которые уходят преподавателю"
+		}
+		b.send(ctx, role, "Копии "+state+".", nil)
 		return
 	case strings.HasPrefix(text, "/lesson") && role == RoleMentor:
 		b.startForm(ctx, b.lastMonday())
@@ -360,6 +365,10 @@ func (b *Bot) handleText(ctx context.Context, role string, m *tgMessage) {
 	}
 	d := b.st.Dialogs[m.From.ID]
 	if d == nil {
+		if strings.HasPrefix(text, "/") && role != RoleStudent {
+			b.send(ctx, role, "Управление ботом доступно только владельцу. Ваши команды: /lesson, /help", nil)
+			return
+		}
 		b.send(ctx, role, "Не понял сообщение. Команды: /help", nil)
 		return
 	}
@@ -371,20 +380,35 @@ func (b *Bot) handleText(ctx context.Context, role string, m *tgMessage) {
 		b.formText(ctx, m.From.ID, d, text)
 	case "add":
 		b.applyAddition(ctx, m.From.ID, d, text)
+	case "review":
+		b.applyReview(ctx, m.From.ID, d, text)
+	case "name":
+		delete(b.st.Dialogs, m.From.ID)
+		id, _ := strconv.ParseInt(d.Step, 10, 64)
+		if role != RoleStudent || id == 0 || b.st.MentorID != 0 {
+			return
+		}
+		b.st.MentorID, b.st.MentorName = id, oneLine(text)
+		b.send(ctx, RoleStudent, fmt.Sprintf("Готово: %s — преподаватель. Все уведомления по расписанию приходят вам обоим автоматически.",
+			b.st.MentorName), nil)
+		b.send(ctx, RoleMentor, "Доступ подтверждён: вы добавлены как преподаватель.\n\n"+helpText(RoleMentor), nil)
 	}
 }
 
 func helpText(role string) string {
 	if role == RoleMentor {
 		return "Бот занятий Дениса.\n\n• По понедельникам в 10:00 — вопрос «Будете на занятии?». Изменить ответ можно до 16:00, " +
-			"после 16:00 — только «Форс-мажор» с причиной.\n• В 17:00 — ссылка на сводку от ИИ-преподавателя.\n" +
+			"после 16:00 — только «Форс-мажор» с причиной.\n• Сразу после вашего «Буду» — сводка ИИ-преподавателя: что Денис делал за неделю и с чего начать.\n" +
 			"• В 18:55 — анкета о занятии (около 3 минут); если не заполнена — напоминание в 20:00 и критическое во вторник в 10:00. " +
 			"После отправки можно дополнить или отозвать.\n\n" +
-			"Команды: /lesson — заполнить анкету вручную, /status — статус занятия."
+			"• С 10:00 до 20:00 — отчёт, когда Денис решил ДЗ и ИИ-преподаватель принял все задания; решение — по кнопке, замечание — там же.\n\n" +
+			"Команда: /lesson — заполнить анкету вручную."
 	}
-	return "Бот занятий.\n\n• По понедельникам в 10:00 — вопрос «Будешь на занятии?», повтор в 14:00, если нет ответа. " +
-		"Изменить ответ — до 16:00, после — только «Форс-мажор» с причиной.\n• Уведомления об отказах и о записи занятия.\n\n" +
-		"Команды: /status — статус занятия, /mentor_remove — отключить наставника."
+	return "Бот занятий. Ты — владелец: управление только у тебя.\n\n• По понедельникам в 10:00 — вопрос «Будешь на занятии?», " +
+		"повтор в 14:00, если нет ответа. Изменить ответ — до 16:00, после — только «Форс-мажор» с причиной.\n" +
+		"• Уведомления об отказах, о записи занятия и о незаполненной анкете.\n\n" +
+		"Команды: /status — статус занятия; /copies on | off — копии сводки и отчётов о ДЗ, которые получает преподаватель; " +
+		"/mentor_remove — отключить преподавателя."
 }
 
 func (b *Bot) lastMonday() string {
@@ -414,12 +438,9 @@ func (b *Bot) handleCallback(ctx context.Context, role string, cb *tgCallback) {
 		if role != RoleStudent || len(parts) != 3 {
 			return
 		}
-		id, _ := strconv.ParseInt(parts[1], 10, 64)
-		if parts[2] == "ok" && b.st.MentorID == 0 {
-			b.st.MentorID = id
-			b.st.MentorName = "наставник"
-			b.edit(ctx, cb, "Наставник подключён.", nil)
-			b.send(ctx, RoleMentor, "Доступ подтверждён.\n\n"+helpText(RoleMentor), nil)
+		if id, _ := strconv.ParseInt(parts[1], 10, 64); id != 0 && parts[2] == "mentor" && b.st.MentorID == 0 {
+			b.st.Dialogs[uid] = &Dialog{Kind: "name", Step: parts[1], Field: RoleMentor}
+			b.edit(ctx, cb, "Роль: преподаватель. Как подписать участника? Напишите имя одним сообщением, например «Иван Петров».", nil)
 		} else {
 			b.edit(ctx, cb, "Запрос отклонён.", nil)
 		}
@@ -444,6 +465,20 @@ func (b *Bot) handleCallback(ctx context.Context, role string, cb *tgCallback) {
 	case "f":
 		if d := b.st.Dialogs[uid]; d != nil && (d.Kind == "form" || d.Kind == "hwonly") && len(parts) >= 2 {
 			b.formButton(ctx, uid, d, parts[1:], cb)
+		}
+	case "hwr":
+		if len(parts) != 3 {
+			return
+		}
+		switch parts[2] {
+		case "show":
+			b.showSolution(ctx, role, parts[1])
+		case "review":
+			if role == RoleMentor {
+				b.st.Dialogs[uid] = &Dialog{Kind: "review", Date: parts[1]}
+				b.send(ctx, role, "Напишите замечание к решению ДЗ от "+dmy(parts[1])+
+					" одним сообщением: что не так и что проработать. Оно попадёт ИИ-преподавателю и Денису.", nil)
+			}
 		}
 	case "res":
 		if role == RoleMentor && len(parts) == 3 {
@@ -493,6 +528,9 @@ func (b *Bot) attendance(ctx context.Context, role string, uid int64, date, ans 
 	if ans == AnsYes {
 		m.Reason = ""
 		b.edit(ctx, cb, fmt.Sprintf("Отмечено: буду (%s). До 16:00 можно изменить.", hm(now)), attendanceKeyboard(date, m, min))
+		if role == RoleMentor {
+			b.sendBrief(ctx, l) // сводка — сразу после «Буду» наставника
+		}
 	} else {
 		label := "не буду"
 		if m.ForceMajor {
@@ -581,7 +619,7 @@ var presets = map[string]string{
 	"g3":     "Не освоено",
 }
 
-var formSteps = []string{"topic", "done", "difficulties", "plan", "grade", "hw_task", "hw_criteria", "hw_due", "preview"}
+var formSteps = []string{"topic", "done", "difficulties", "plan", "grade", "hw_task", "hw_criteria", "hw_more", "hw_due", "preview"}
 
 func nextStep(cur string) string {
 	for i, s := range formSteps {
@@ -596,7 +634,7 @@ func (b *Bot) startForm(ctx context.Context, date string) {
 	l := b.st.Lesson(date)
 	draft := &Form{}
 	if l.Form.HW != nil { // ДЗ, выданное без занятия, подставляется в анкету
-		hw := *l.Form.HW
+		hw := HW{Tasks: append([]HWTask(nil), l.Form.HW.Tasks...), Due: l.Form.HW.Due}
 		draft.HW, draft.HWSet = &hw, true
 	}
 	if l.Record == RecSubmitted {
@@ -617,9 +655,16 @@ func (b *Bot) dueDefault(date string) string {
 func (b *Bot) prompt(ctx context.Context, uid int64, d *Dialog) {
 	role := b.roleOf(uid)
 	n := map[string]string{"topic": "1/6", "done": "2/6", "difficulties": "3/6", "plan": "4/6", "grade": "5/6",
-		"hw_task": "6/6", "hw_criteria": "6/6", "hw_due": "6/6"}[d.Step]
+		"hw_task": "6/6", "hw_criteria": "6/6", "hw_more": "6/6", "hw_due": "6/6"}[d.Step]
 	if d.Kind == "hwonly" {
-		n = map[string]string{"hw_task": "1/3", "hw_criteria": "2/3", "hw_due": "3/3"}[d.Step]
+		n = "ДЗ без занятия."
+	}
+	taskNo := 1
+	if d.Draft.HW != nil {
+		taskNo = len(d.Draft.HW.Tasks)
+		if d.Step == "hw_task" {
+			taskNo++
+		}
 	}
 	switch d.Step {
 	case "topic":
@@ -644,14 +689,21 @@ func (b *Bot) prompt(ctx context.Context, uid int64, d *Dialog) {
 		b.send(ctx, role, n+" Ваша оценка: насколько Денис освоил тему занятия?",
 			Keyboard{{{"Освоено", "f:p:g1"}, {"Частично", "f:p:g2"}, {"Не освоено", "f:p:g3"}}})
 	case "hw_task":
-		kb := Keyboard{{{"Без ДЗ", "f:nohw"}}}
-		if d.Kind == "hwonly" {
-			kb = nil
+		var kb Keyboard
+		if d.Kind != "hwonly" && taskNo == 1 {
+			kb = Keyboard{{{"Без ДЗ", "f:nohw"}}}
 		}
-		b.send(ctx, role, n+" ДЗ: задание.\nЧто нужно сделать. Объём — на 2–4 часа за неделю.", kb)
+		hint := ""
+		if taskNo == 1 {
+			hint = "\nЕсли заданий несколько — вводите по одному, после каждого бот спросит, есть ли ещё. Весь объём ДЗ — на 2–4 часа за неделю."
+		}
+		b.send(ctx, role, fmt.Sprintf("%s ДЗ, задание %d: текст задания.%s", n, taskNo, hint), kb)
 	case "hw_criteria":
-		b.send(ctx, role, n+" ДЗ: критерии приёмки.\nКак понять, что задание выполнено. Каждый критерий — с новой строки.",
+		b.send(ctx, role, fmt.Sprintf("%s ДЗ, задание %d: критерии приёмки.\nКак понять, что задание выполнено. Каждый критерий — с новой строки.", n, taskNo),
 			Keyboard{{{"Как в задании", "f:p:asis"}}})
+	case "hw_more":
+		b.send(ctx, role, fmt.Sprintf("%s В ДЗ заданий: %d. Добавить ещё одно?", n, taskNo),
+			Keyboard{{{"➕ Ещё задание", "f:more"}, {"Готово", "f:nomore"}}})
 	case "hw_due":
 		def := b.dueDefault(d.Date)
 		b.send(ctx, role, n+" ДЗ: срок. Выберите или напишите дату в формате ДД.ММ.",
@@ -681,11 +733,14 @@ func (b *Bot) setField(d *Dialog, val string) {
 	case "grade":
 		f.Grade = val
 	case "hw_task":
-		f.HW = &HW{Task: val, Due: b.dueDefault(d.Date)}
+		if f.HW == nil {
+			f.HW = &HW{Due: b.dueDefault(d.Date)}
+		}
+		f.HW.Tasks = append(f.HW.Tasks, HWTask{Text: val})
 		f.HWSet = true
 	case "hw_criteria":
-		if f.HW != nil {
-			f.HW.Criteria = val
+		if f.HW != nil && len(f.HW.Tasks) > 0 {
+			f.HW.Tasks[len(f.HW.Tasks)-1].Criteria = val
 		}
 	case "hw_due":
 		if f.HW != nil {
@@ -697,11 +752,8 @@ func (b *Bot) setField(d *Dialog, val string) {
 // advance переводит диалог к следующему шагу (или в предпросмотр при правке одного поля).
 func (b *Bot) advance(ctx context.Context, uid int64, d *Dialog) {
 	next := nextStep(d.Step)
-	if d.Fix && !(strings.HasPrefix(d.Step, "hw_") && d.Step != "hw_due" && d.Draft.HW != nil) {
-		next = "preview"
-	}
-	if d.Kind == "hwonly" && d.Step == "hw_due" {
-		next = "preview"
+	if d.Fix && !strings.HasPrefix(d.Step, "hw_") {
+		next = "preview" // правка одного поля — сразу назад к предпросмотру; ДЗ вводится заново целиком
 	}
 	if next == "preview" {
 		d.Fix = false
@@ -712,7 +764,7 @@ func (b *Bot) advance(ctx context.Context, uid int64, d *Dialog) {
 
 func (b *Bot) formText(ctx context.Context, uid int64, d *Dialog, text string) {
 	switch d.Step {
-	case "grade", "preview":
+	case "grade", "preview", "hw_more":
 		b.send(ctx, b.roleOf(uid), "Выберите вариант кнопкой.", nil)
 		return
 	case "hw_due":
@@ -786,6 +838,18 @@ func (b *Bot) formButton(ctx context.Context, uid int64, d *Dialog, p []string, 
 		b.edit(ctx, cb, "Ответ: "+val, nil)
 		b.setField(d, val)
 		b.advance(ctx, uid, d)
+	case "more", "nomore":
+		if d.Step != "hw_more" {
+			return
+		}
+		if p[0] == "more" {
+			b.edit(ctx, cb, "Добавляем задание.", nil)
+			d.Step = "hw_task"
+		} else {
+			b.edit(ctx, cb, fmt.Sprintf("Заданий в ДЗ: %d.", len(d.Draft.HW.Tasks)), nil)
+			d.Step = "hw_due"
+		}
+		b.prompt(ctx, uid, d)
 	case "nohw":
 		if d.Step != "hw_task" {
 			return
@@ -804,7 +868,12 @@ func (b *Bot) formButton(ctx context.Context, uid int64, d *Dialog, p []string, 
 			return
 		}
 		d.Step, d.Fix = p[1], true
-		b.edit(ctx, cb, "Исправляем поле.", nil)
+		if p[1] == "hw_task" {
+			d.Draft.HW = nil // ДЗ вводится заново со всеми заданиями
+			b.edit(ctx, cb, "Исправляем ДЗ: введите задания заново.", nil)
+		} else {
+			b.edit(ctx, cb, "Исправляем поле.", nil)
+		}
 		b.prompt(ctx, uid, d)
 	case "cancel":
 		delete(b.st.Dialogs, uid)
@@ -838,7 +907,7 @@ func (b *Bot) submit(ctx context.Context, uid int64, d *Dialog, cb *tgCallback) 
 	}
 	hw := "без ДЗ"
 	if l.Form.HW != nil {
-		hw = fmt.Sprintf("%s (срок %s)", l.Form.HW.Task, dmy(l.Form.HW.Due))
+		hw = fmt.Sprintf("заданий %d, срок %s\n%s", len(l.Form.HW.Tasks), dmy(l.Form.HW.Due), hwList(l.Form.HW))
 	}
 	what := "Наставник записал занятие " + dmy(l.Date) + ". Тема: " + l.Form.Topic
 	if l.Record == RecHWOnly {
