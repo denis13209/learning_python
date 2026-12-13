@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -31,7 +32,10 @@ type Mark struct {
 	ForceMajor bool      `json:"force_major,omitempty"` // изменено после 16:00
 	Asks       int       `json:"asks"`                  // сколько раз отправлен вопрос
 	LastAsk    time.Time `json:"last_ask"`
-	MsgID      int64     `json:"msg_id,omitempty"` // сообщение с кнопками
+	FirstAsk   time.Time `json:"first_ask"`
+	// SilenceNoted — второму участнику сообщено, что этот не ответил.
+	SilenceNoted bool  `json:"silence_noted,omitempty"`
+	MsgID        int64 `json:"msg_id,omitempty"` // сообщение с кнопками
 	// Отложенное уведомление второму участнику об итоговом решении.
 	NotifyAt       time.Time `json:"notify_at"`
 	NotifiedAnswer string    `json:"notified_answer,omitempty"`
@@ -86,11 +90,21 @@ type Lesson struct {
 	BriefSent    bool             `json:"brief_sent"`
 	HWOffered    bool             `json:"hw_offered"`
 	FormAsked    bool             `json:"form_asked"`
+	FormAskedAt  time.Time        `json:"form_asked_at"`
 	FormReminded bool             `json:"form_reminded"`
 	MissingNoted bool             `json:"missing_noted"`
-	Record       string           `json:"record"`
-	Form         Form             `json:"form"`
-	ResultMsgID  int64            `json:"result_msg_id,omitempty"`
+	// MissedNoted — бот не работал в этот понедельник; Денису и наставнику сообщено.
+	MissedNoted bool `json:"missed_noted,omitempty"`
+	// NotHeld — бот не работал, наставник подтвердил, что занятия не было.
+	NotHeld bool `json:"not_held,omitempty"`
+	// Skip — занятие пропущено по плану (команда Дениса /skip), причина.
+	Skip          string    `json:"skip,omitempty"`
+	BriefRetryAt  time.Time `json:"brief_retry_at"`
+	BriefChecked  []string  `json:"brief_checked,omitempty"`
+	ApprovalAsked bool      `json:"approval_asked,omitempty"`
+	Record        string    `json:"record"`
+	Form          Form      `json:"form"`
+	ResultMsgID   int64     `json:"result_msg_id,omitempty"`
 }
 
 func (l *Lesson) Mark(role string) *Mark {
@@ -108,6 +122,19 @@ func (l *Lesson) Mark(role string) *Mark {
 // Cancelled — кто-то отказался.
 func (l *Lesson) Cancelled() bool {
 	return l.Mark(RoleStudent).Answer == AnsNo || l.Mark(RoleMentor).Answer == AnsNo
+}
+
+// NotHappened — занятия не было по любой причине: отказ, пропуск по плану, сбой бота.
+func (l *Lesson) NotHappened() bool { return l.Cancelled() || l.NotHeld || l.Skip != "" }
+
+// Asked — вопрос о посещении хотя бы раз ушёл хотя бы одному.
+func (l *Lesson) Asked() bool {
+	for _, m := range l.Marks {
+		if m.Asks > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // Dialog — что бот ждёт от пользователя текстом или кнопкой.
@@ -146,21 +173,62 @@ type State struct {
 	Copies       bool                 `json:"copies"` // копии сводки и отчётов о ДЗ Денису
 	HWReports    map[string]*HWReport `json:"hw_reports"`
 	LastHWPoll   time.Time            `json:"last_hw_poll"`
-	path         string
-	last         []byte
+	// Since — когда бот запущен впервые: пропущенные понедельники считаются только после этой даты.
+	Since time.Time `json:"since"`
+	// FirstLesson — дата первого занятия (ГГГГ-ММ-ДД): до неё бот по понедельникам молчит.
+	FirstLesson   string               `json:"first_lesson"`
+	MentorBlocked bool                 `json:"mentor_blocked,omitempty"`
+	Approval      Approval             `json:"approval"`
+	AlertAt       map[string]time.Time `json:"alert_at,omitempty"` // когда последний раз отправлено служебное предупреждение
+	// JournalLocked — состояние восстановить не удалось: журнал посещений в репозитории не перезаписывается,
+	// пока Денис не подтвердит командой /journal_ok.
+	JournalLocked bool `json:"journal_locked,omitempty"`
+	// LoadNote — что случилось при загрузке состояния (сообщается Денису при первом тике, не сохраняется).
+	LoadNote string `json:"-"`
+	path     string
+	last     []byte
 }
 
+// Approval — утверждение программы наставником.
+type Approval struct {
+	Status string     `json:"status"` // "" — ждёт; approved — утверждена наставником; auto — по истечении срока
+	At     time.Time  `json:"at"`
+	By     string     `json:"by"`
+	Edits  []Addition `json:"edits,omitempty"` // предложенные правки
+}
+
+// LoadState читает состояние. Повреждённый файл не останавливает бота: берётся резервная копия
+// (предыдущее сохранение), а если и она испорчена — бот стартует с чистого листа и сообщает Денису.
 func LoadState(path string) (*State, error) {
 	s := &State{path: path}
 	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		raw, err = os.ReadFile(path + ".bak") // сбой между двумя переименованиями при сохранении
+		if err == nil {
+			s.LoadNote = "Файл состояния отсутствовал — загружена резервная копия."
+		}
+	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	if err == nil {
-		if err := json.Unmarshal(raw, s); err != nil {
-			return nil, err
+		if jerr := json.Unmarshal(raw, s); jerr != nil {
+			broken := fmt.Sprintf("%s.broken-%d", path, time.Now().Unix())
+			_ = os.WriteFile(broken, raw, 0o600)
+			*s = State{path: path}
+			if bak, berr := os.ReadFile(path + ".bak"); berr == nil && json.Unmarshal(bak, s) == nil {
+				s.path = path
+				s.LoadNote = "Файл состояния был повреждён — загружена резервная копия (последнее сохранение перед сбоем). " +
+					"Повреждённый файл сохранён: " + broken
+			} else {
+				*s = State{path: path, JournalLocked: true}
+				s.LoadNote = "Файл состояния и резервная копия повреждены — бот начал с чистого листа. Повреждённый файл: " + broken +
+					". Подключи преподавателя заново (/start у него). Журнал посещений в репозитории не перезаписывается, " +
+					"пока ты не отправишь /journal_ok."
+			}
 		}
 	}
+	s.path = path
 	if s.Lessons == nil {
 		s.Lessons = map[string]*Lesson{}
 	}
@@ -170,12 +238,15 @@ func LoadState(path string) (*State, error) {
 	if s.AccessAsked == nil {
 		s.AccessAsked = map[int64]bool{}
 	}
+	if s.AlertAt == nil {
+		s.AlertAt = map[string]time.Time{}
+	}
 	return s, nil
 }
 
 // Save атомарно записывает состояние: временный файл + rename.
 func (s *State) Save() error {
-	raw, err := json.MarshalIndent(s, "", " ")
+	raw, err := json.Marshal(s)
 	if err != nil {
 		return err
 	}
@@ -187,6 +258,10 @@ func (s *State) Save() error {
 	}
 	tmp := s.path + ".tmp"
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	// Предыдущее сохранение становится резервной копией.
+	if err := os.Rename(s.path, s.path+".bak"); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if err := os.Rename(tmp, s.path); err != nil {
