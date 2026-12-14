@@ -1063,3 +1063,101 @@ func chaosYear(t *testing.T, seed int64, buf *lockedBuf) {
 	t.Logf("seed %d: сообщений %d, коммитов %d, файлов занятий %d, утверждение %q", seed, len(r.tg.msgs),
 		len(r.gh.commits), len(lessonFiles), r.b.st.Approval.Status)
 }
+
+// ================================================================ фиксация отметок в 18:30
+
+func editsWith(r *rig, chat int64, sub string) (n int, withButtons int) {
+	r.tg.mu.Lock()
+	defer r.tg.mu.Unlock()
+	for _, e := range r.tg.timeline {
+		if e.Chat == chat && e.Kind == "edit" && strings.Contains(e.Text, sub) {
+			n++
+			if len(e.Buttons) > 0 {
+				withButtons++
+			}
+		}
+	}
+	return
+}
+
+func TestAttendanceLockedAt1830(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "10:00")
+	r.click(mentor, "att:2027-02-01:yes")
+	r.at(1, "14:00") // Денис не ответил — повтор: у него два сообщения с кнопками
+	r.at(1, "18:20")
+	r.click(mentor, "att:2027-02-01:no") // форс-мажор до 18:30 ещё возможен
+	if !r.lesson().Mark(RoleMentor).ForceMajor {
+		t.Fatal("с 16:00 до 18:30 форс-мажор доступен")
+	}
+	r.say(mentor, "срочный выезд на прод")
+	r.at(1, "18:30")
+	if !r.lesson().Locked {
+		t.Fatal("в 18:30 отметки фиксируются")
+	}
+	n, btn := editsWith(r, denis, "зафиксирована в 18:30")
+	if n != 2 || btn != 0 {
+		t.Fatalf("кнопки убраны из обоих сообщений Дениса (10:00 и 14:00): правок %d, с кнопками %d", n, btn)
+	}
+	if n, btn := editsWith(r, mentor, "зафиксирована в 18:30: ❌ форс-мажор"); n != 1 || btn != 0 {
+		t.Fatalf("у преподавателя — итоговая отметка без кнопок: %d %d", n, btn)
+	}
+	// Старая кнопка из истории чата больше ничего не меняет.
+	r.at(1, "18:31")
+	r.click(denis, "att:2027-02-01:yes")
+	r.click(mentor, "att:2027-02-01:yes")
+	l := r.lesson()
+	if l.Mark(RoleStudent).Answer != AnsNone || l.Mark(RoleMentor).Answer != AnsNo {
+		t.Fatal("после 18:30 отметки не меняются")
+	}
+	att, _ := r.gh.file("mentor/attendance.md")
+	contains(t, att, "срочный выезд на прод")
+}
+
+func TestReasonNotWrittenBy1830(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "10:00")
+	r.click(denis, "att:2027-02-01:yes")
+	r.at(1, "18:25")
+	r.click(denis, "att:2027-02-01:no")
+	r.at(1, "18:30")
+	r.later(time.Minute)
+	if got := r.lesson().Mark(RoleStudent).Reason; got != "не указана до 18:30" {
+		t.Fatalf("причина: %q", got)
+	}
+	if r.b.st.Dialogs[denis] != nil {
+		t.Fatal("ввод причины закрыт в 18:30")
+	}
+	r.say(denis, "заболел")
+	if r.lesson().Mark(RoleStudent).Reason != "не указана до 18:30" {
+		t.Fatal("после фиксации причина не меняется")
+	}
+}
+
+func TestNoLateQuestionAfter1830(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "09:30")
+	r.at(1, "19:00") // сервер лежал весь день до 19:00
+	if countWith(r, denis, "Будете?") != 0 {
+		t.Fatal("после 18:30 о посещении не спрашивают")
+	}
+	contains(t, last(r, mentor).Text, "Занятие 01.02.2027 закончилось?")
+	r.at(2, "10:00")
+	if countWith(r, denis, "Бот не работал в понедельник") != 0 {
+		t.Fatal("анкета уже запрошена — второго вопроса «Занятие состоялось?» нет")
+	}
+}
+
+func TestLockAppliedAfterOutageOver1830(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "10:00")
+	r.click(denis, "att:2027-02-01:yes")
+	r.at(1, "18:00")
+	r.at(2, "09:00") // бот не работал с 18:00 до утра вторника
+	if !r.lesson().Locked {
+		t.Fatal("после запуска пропущенная фиксация выполняется")
+	}
+	if n, btn := editsWith(r, denis, "зафиксирована в 18:30"); n != 1 || btn != 0 {
+		t.Fatalf("кнопки убраны: %d %d", n, btn)
+	}
+}

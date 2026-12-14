@@ -33,6 +33,7 @@ const (
 	askFirst      = 10*60 + 0
 	askRepeat     = 14*60 + 0
 	changeLimit   = 16*60 + 0
+	lockAt        = 18*60 + 30 // отметки фиксируются окончательно, кнопки исчезают
 	formAt        = 18*60 + 55
 	formRemind    = 20*60 + 0
 	nextDayNotice = 10*60 + 0
@@ -286,8 +287,11 @@ func (b *Bot) catchUp(ctx context.Context, now time.Time) {
 		return
 	}
 	l := b.st.Lesson(date)
+	if l.Asked() && !l.Locked {
+		b.lockAttendance(ctx, l) // бот не работал в 18:30 — фиксируем после запуска
+	}
 	switch {
-	case !l.Asked() && !l.MissedNoted:
+	case !l.Asked() && !l.MissedNoted && !l.FormAsked:
 		// Бот не работал весь понедельник: опроса не было.
 		l.MissedNoted = true
 		b.send(ctx, RoleStudent, fmt.Sprintf("⚠️ Бот не работал в понедельник %s (сервер был недоступен) — "+
@@ -337,8 +341,8 @@ func (b *Bot) mondayActions(ctx context.Context, l *Lesson, now time.Time, min i
 			continue
 		}
 		switch {
-		case m.Asks == 0 && min < formAt:
-			// Обычно 10:00; если бот был недоступен — сразу после запуска, в любое время до конца занятия.
+		case m.Asks == 0 && min < lockAt:
+			// Обычно 10:00; если бот был недоступен — сразу после запуска, но не позже 18:30.
 			b.ask(ctx, l, role, now)
 		case m.Asks == 1 && min >= askRepeat && min < changeLimit && minutes(m.LastAsk.In(msk)) < askRepeat:
 			b.ask(ctx, l, role, now)
@@ -348,6 +352,9 @@ func (b *Bot) mondayActions(ctx context.Context, l *Lesson, now time.Time, min i
 			due, _ := time.ParseInLocation("2006-01-02 15:04", l.Date+" 16:00", msk)
 			if first := m.FirstAsk.Add(time.Hour); first.After(due) {
 				due = first
+			}
+			if lock, _ := time.ParseInLocation("2006-01-02 15:04", l.Date+" 18:30", msk); due.After(lock) {
+				due = lock
 			}
 			if !now.Before(due) {
 				m.SilenceNoted = true
@@ -362,6 +369,9 @@ func (b *Bot) mondayActions(ctx context.Context, l *Lesson, now time.Time, min i
 			b.send(ctx, RoleStudent, "Преподаватель ещё не подключён к боту — отметки о его посещении нет.", nil)
 		}
 		b.writeAttendance()
+	}
+	if min >= lockAt && !l.Locked {
+		b.lockAttendance(ctx, l)
 	}
 	if b.st.MentorID != 0 && !l.ApprovalAsked && b.st.Approval.Status == "" {
 		l.ApprovalAsked = true
@@ -385,7 +395,46 @@ func (b *Bot) mondayActions(ctx context.Context, l *Lesson, now time.Time, min i
 	}
 }
 
+// lockAttendance — 18:30: отметки фиксируются окончательно. Кнопки убираются из всех сообщений с вопросом,
+// незаписанная причина отказа считается неуказанной, журнал пишется в итоговом виде.
+func (b *Bot) lockAttendance(ctx context.Context, l *Lesson) {
+	l.Locked = true
+	for _, role := range []string{RoleStudent, RoleMentor} {
+		m := l.Mark(role)
+		chat := b.chatOf(role)
+		if d := b.st.Dialogs[chatUser(b, role)]; d != nil && d.Kind == "reason" && d.Date == l.Date {
+			delete(b.st.Dialogs, chatUser(b, role))
+		}
+		if m.Answer == AnsNo && m.Reason == "" {
+			m.Reason = "не указана до 18:30"
+		}
+		if chat == 0 {
+			continue
+		}
+		text := fmt.Sprintf("Отметка о занятии %s зафиксирована в 18:30: %s. Изменить её больше нельзя.", dmy(l.Date), markCell(m))
+		for _, id := range m.MsgIDs {
+			if id > 0 {
+				if err := b.tg.Edit(ctx, chat, id, text, nil); err != nil {
+					log.Printf("lock edit: %v", err)
+				}
+			}
+		}
+	}
+	b.writeAttendance()
+}
+
+// chatUser — ID пользователя по роли (личный чат совпадает с ID пользователя).
+func chatUser(b *Bot, role string) int64 {
+	if role == RoleMentor {
+		return b.st.MentorID
+	}
+	return b.cfg.AdminID
+}
+
 func attendanceKeyboard(date string, m *Mark, min int) Keyboard {
+	if min >= lockAt {
+		return nil
+	}
 	switch {
 	case m.Answer == AnsNone:
 		return Keyboard{{{"✅ Буду", "att:" + date + ":yes"}, {"❌ Не буду", "att:" + date + ":no"}}}
@@ -415,6 +464,7 @@ func (b *Bot) ask(ctx context.Context, l *Lesson, role string, now time.Time) {
 		return // не доставлено: повторим на следующем тике
 	}
 	m.MsgID = id
+	m.MsgIDs = append(m.MsgIDs, id)
 	if m.Asks == 0 {
 		m.FirstAsk = now
 	}
@@ -621,7 +671,7 @@ func helpText(role string) string {
 	if role == RoleMentor {
 		return "Бот занятий Дениса. Вы — преподаватель: получаете уведомления и отправляете данные о занятиях. " +
 			"Настройки и расписание бота меняет только Денис.\n\n" +
-			"• Понедельник 10:00 — «Будете на занятии?». Изменить ответ можно до 16:00, после — только «Форс-мажор» с причиной.\n" +
+			"• Понедельник 10:00 — «Будете на занятии?». Изменить ответ можно до 16:00, с 16:00 до 18:30 — только «Форс-мажор» с причиной. В 18:30 отметка фиксируется окончательно, кнопки исчезают.\n" +
 			"• Сразу после вашего «Буду» — сводка ИИ-преподавателя: что Денис делал за неделю и с чего начать.\n" +
 			"• 18:55 — анкета о занятии (около 3 минут). Не заполнена — напоминание в 20:00 и критическое на следующий день в 10:00. " +
 			"После отправки можно дополнить или отозвать.\n" +
@@ -630,7 +680,7 @@ func helpText(role string) string {
 			"Команды: /lesson — заполнить анкету о последнем занятии вручную; /help — эта памятка."
 	}
 	return "Бот занятий. Ты — владелец: управление только у тебя.\n\n" +
-		"• Понедельник 10:00 — «Будешь на занятии?», повтор в 14:00, если нет ответа. Изменить ответ — до 16:00, после — только «Форс-мажор» с причиной.\n" +
+		"• Понедельник 10:00 — «Будешь на занятии?», повтор в 14:00, если нет ответа. Изменить ответ — до 16:00, с 16:00 до 18:30 — только «Форс-мажор» с причиной. В 18:30 отметка фиксируется окончательно.\n" +
 		"• Уведомления об отказах, о записи занятия, о незаполненной анкете, о сбоях бота.\n\n" +
 		"Команды:\n/status — занятие, преподаватель, утверждение программы, очередь записей\n" +
 		"/copies on | off — копии сводки и отчётов о ДЗ, которые получает преподаватель\n" +
@@ -802,9 +852,13 @@ func (b *Bot) attendance(ctx context.Context, role string, uid int64, date, ans 
 	}
 	m := l.Mark(role)
 	min := minutes(now)
+	if l.Locked || min >= lockAt {
+		b.edit(ctx, cb, fmt.Sprintf("Отметка о занятии %s зафиксирована в 18:30: %s. Изменить её больше нельзя.", dmy(date), markCell(m)), nil)
+		return
+	}
 	late := min >= changeLimit
 	if late && m.Answer != AnsNone && !(m.Answer == AnsYes && ans == AnsNo) {
-		b.edit(ctx, cb, "После 16:00 ответ можно изменить только на «не смогу» (форс-мажор).", nil)
+		b.edit(ctx, cb, "После 16:00 ответ можно изменить только на «не смогу» (форс-мажор), и только до 18:30.", attendanceKeyboard(date, m, min))
 		return
 	}
 	if m.Answer == ans {
@@ -822,7 +876,11 @@ func (b *Bot) attendance(ctx context.Context, role string, uid int64, date, ans 
 	m.NotifyAt = now.Add(notifyDelay)
 	if ans == AnsYes {
 		m.Reason = ""
-		b.edit(ctx, cb, fmt.Sprintf("Отмечено: буду (%s). До 16:00 можно изменить.", hm(now)), attendanceKeyboard(date, m, min))
+		hint := "До 16:00 можно изменить, с 16:00 до 18:30 — только форс-мажор."
+		if late {
+			hint = "До 18:30 — только форс-мажор, в 18:30 отметка фиксируется окончательно."
+		}
+		b.edit(ctx, cb, fmt.Sprintf("Отмечено: буду (%s). %s", hm(now), hint), attendanceKeyboard(date, m, min))
 		if role == RoleMentor {
 			b.sendBrief(ctx, l) // сводка — сразу после «Буду» наставника
 		}
@@ -831,10 +889,10 @@ func (b *Bot) attendance(ctx context.Context, role string, uid int64, date, ans 
 		if m.ForceMajor {
 			label = "форс-мажор, не смогу"
 		}
-		b.edit(ctx, cb, fmt.Sprintf("Отмечено: %s (%s).", label, hm(now)), attendanceKeyboard(date, m, min))
+		b.edit(ctx, cb, fmt.Sprintf("Отмечено: %s (%s). В 18:30 отметка фиксируется окончательно.", label, hm(now)), attendanceKeyboard(date, m, min))
 		if m.Reason == "" {
 			b.st.Dialogs[uid] = &Dialog{Kind: "reason", Date: date}
-			b.send(ctx, role, "Напишите причину одним сообщением — она сохранится в журнал посещений.", nil)
+			b.send(ctx, role, "Напишите причину одним сообщением до 18:30 — она сохранится в журнал посещений.", nil)
 		}
 	}
 	b.writeAttendance()
@@ -889,6 +947,10 @@ func (b *Bot) setReason(ctx context.Context, role, date, reason string) {
 	}
 	m := l.Mark(role)
 	if m.Answer != AnsNo {
+		return
+	}
+	if l.Locked {
+		b.send(ctx, role, "Отметка о занятии "+dmy(date)+" зафиксирована в 18:30 — причину изменить уже нельзя.", nil)
 		return
 	}
 	m.Reason = oneLine(reason)
