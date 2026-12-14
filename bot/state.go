@@ -147,7 +147,8 @@ type Dialog struct {
 	Date  string `json:"date"`
 	Step  string `json:"step"`
 	Field string `json:"field,omitempty"`
-	Fix   bool   `json:"fix,omitempty"` // правка одного поля из предпросмотра
+	Fix   bool   `json:"fix,omitempty"`  // правка одного поля из предпросмотра
+	Note  string `json:"note,omitempty"` // имя из контакта при добавлении преподавателя
 	Draft *Form  `json:"draft,omitempty"`
 	// Choices — варианты темы, полученные при показе шага (чтобы кнопки не разошлись с текстом).
 	Choices []string `json:"choices,omitempty"`
@@ -165,18 +166,19 @@ type WriteOp struct {
 
 // State — всё состояние бота, хранится в одном JSON-файле.
 type State struct {
-	StudentChat  int64                `json:"student_chat"`
-	MentorID     int64                `json:"mentor_id"`
-	MentorName   string               `json:"mentor_name"`
-	AccessAsked  map[int64]bool       `json:"access_asked"`
-	Lessons      map[string]*Lesson   `json:"lessons"`
-	Dialogs      map[int64]*Dialog    `json:"dialogs"`
-	Outbox       []*WriteOp           `json:"outbox"`
-	UpdateOffset int64                `json:"update_offset"`
-	LastWrite    map[string]time.Time `json:"last_write"`
-	Copies       bool                 `json:"copies"` // копии сводки и отчётов о ДЗ Денису
-	HWReports    map[string]*HWReport `json:"hw_reports"`
-	LastHWPoll   time.Time            `json:"last_hw_poll"`
+	StudentChat int64  `json:"student_chat"`
+	MentorID    int64  `json:"mentor_id"`
+	MentorName  string `json:"mentor_name"`
+	// MentorStarted — добавленный Денисом преподаватель нажал «Старт»: только после этого ему можно писать.
+	MentorStarted bool                 `json:"mentor_started"`
+	Lessons       map[string]*Lesson   `json:"lessons"`
+	Dialogs       map[int64]*Dialog    `json:"dialogs"`
+	Outbox        []*WriteOp           `json:"outbox"`
+	UpdateOffset  int64                `json:"update_offset"`
+	LastWrite     map[string]time.Time `json:"last_write"`
+	Copies        bool                 `json:"copies"` // копии сводки и отчётов о ДЗ Денису
+	HWReports     map[string]*HWReport `json:"hw_reports"`
+	LastHWPoll    time.Time            `json:"last_hw_poll"`
 	// Since — когда бот запущен впервые: пропущенные понедельники считаются только после этой даты.
 	Since time.Time `json:"since"`
 	// FirstLesson — дата первого занятия (ГГГГ-ММ-ДД): до неё бот по понедельникам молчит.
@@ -238,9 +240,6 @@ func LoadState(path string) (*State, error) {
 	}
 	if s.Dialogs == nil {
 		s.Dialogs = map[int64]*Dialog{}
-	}
-	if s.AccessAsked == nil {
-		s.AccessAsked = map[int64]bool{}
 	}
 	if s.AlertAt == nil {
 		s.AlertAt = map[string]time.Time{}

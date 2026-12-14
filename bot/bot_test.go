@@ -117,6 +117,8 @@ func (f *fakeTG) handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case strings.HasSuffix(r.URL.Path, "/getMe"):
+		fmt.Fprint(w, `{"ok":true,"result":{"id":1,"first_name":"Занятия","username":"lessons_denis_bot"}}`)
 	case strings.HasSuffix(r.URL.Path, "/editMessageText"):
 		f.timeline = append(f.timeline, event{Chat: p.Chat, Kind: "edit", Text: p.Text, Buttons: p.Markup.KB})
 		fmt.Fprint(w, `{"ok":true,"result":true}`)
@@ -309,6 +311,7 @@ func newRig(t *testing.T) *rig {
 	// Программа в большинстве тестов уже утверждена: запрос утверждения проверяется отдельными тестами.
 	st.Approval = Approval{Status: ApprovedByMentor, By: "Иван Петров", At: time.Date(2027, 1, 25, 18, 40, 0, 0, msk)}
 	st.MentorName = "Иван Петров"
+	st.MentorStarted = true
 	cfg := Config{TelegramAPI: ts1.URL, BotToken: "T", AdminID: denis, GitHubAPI: ts2.URL, GitHubToken: "G",
 		Repo: repo, Branch: "main", StatePath: st.path}
 	r := &rig{t: t, tg: tg, gh: gh}
@@ -676,31 +679,105 @@ func TestStudentCannotFillForm(t *testing.T) {
 
 // ---------------------------------------------------------------- доступ и надёжность
 
-func TestStrangersIgnoredAndAccessFlow(t *testing.T) {
+// sendContact — Денис отправляет контакт (скрепка → Контакт).
+func (r *rig) sendContact(from, userID int64, first, lastName string) {
+	r.tg.record(event{Chat: from, Kind: "user_text", Text: "👤 Контакт: " + strings.TrimSpace(first+" "+lastName)})
+	r.upd++
+	m := &tgMessage{From: &tgUser{ID: from}, Contact: &tgContact{UserID: userID, FirstName: first, LastName: lastName}}
+	m.Chat = tgChat{ID: from, Type: "private"}
+	r.b.Handle(context.Background(), Update{UpdateID: r.upd, Message: m})
+}
+
+// addMentor — Денис добавляет преподавателя контактом, преподаватель нажимает «Старт».
+func addMentor(r *rig) {
+	r.say(denis, "/mentor_add")
+	r.sendContact(denis, mentor, "Иван", "Петров")
+	r.click(denis, "madd:ok")
+	r.say(mentor, "/start")
+}
+
+func TestOnlyAddedUsersCanUseBot(t *testing.T) {
 	r := newRig(t)
-	r.b.st.MentorID = 0
+	r.b.st.MentorID, r.b.st.MentorName, r.b.st.MentorStarted = 0, "", false
+	// Посторонний нашёл бота поиском: ни ответа ему, ни запроса Денису.
 	r.say(999, "/start")
-	if len(r.tg.to(denis)) != 1 {
-		t.Fatal("Денису — запрос доступа")
-	}
-	r.say(999, "/start") // повторный запрос не спамит
 	r.say(999, "привет")
-	if len(r.tg.to(denis)) != 1 {
-		t.Fatal("повторные сообщения постороннего — без уведомлений")
+	r.click(999, "att:2027-02-01:yes")
+	r.say(mentor, "/start") // будущий преподаватель тоже пока посторонний
+	if len(r.tg.msgs) != 0 || r.tg.calls != 0 {
+		t.Fatalf("посторонним бот не отвечает вовсе: сообщений %d, запросов к Telegram %d", len(r.tg.msgs), r.tg.calls)
 	}
-	r.click(999, "acc:999:mentor") // посторонний не может подтвердить сам себя
-	if r.b.st.MentorID != 0 {
-		t.Fatal("подтверждать может только Денис")
+	// Денис добавляет преподавателя заранее.
+	r.say(denis, "/mentor_add")
+	contains(t, last(r, denis).Text, "Отправь его контакт")
+	r.say(denis, "Иван") // не контакт
+	contains(t, last(r, denis).Text, "Нужен контакт")
+	r.sendContact(denis, 0, "Без", "Телеграма")
+	contains(t, last(r, denis).Text, "не виден аккаунт Telegram")
+	r.sendContact(denis, mentor, "Иван", "Петров")
+	m := last(r, denis)
+	contains(t, m.Text, "Как подписать преподавателя?")
+	if m.KB[0][0].Text != "Как в контакте: Иван Петров" {
+		t.Fatal(m.KB)
 	}
-	r.click(denis, "acc:999:mentor")
-	r.say(denis, "Иван Петров")
-	if r.b.st.MentorID != 999 || r.b.st.MentorName != "Иван Петров" {
-		t.Fatalf("наставник не подключён с именем: %d %q", r.b.st.MentorID, r.b.st.MentorName)
+	r.click(denis, "madd:ok")
+	contains(t, last(r, denis).Text, "добавлен(а) с ролью «Преподаватель»")
+	contains(t, last(r, denis).Text, "https://t.me/lessons_denis_bot")
+	if r.b.st.MentorID != mentor || r.b.st.MentorStarted {
+		t.Fatal("добавлен, но «Старт» ещё не нажат")
 	}
-	r.tg.reset()
-	r.say(555, "/start") // после подключения наставника — тишина
-	if len(r.tg.msgs) != 0 {
-		t.Fatal("третьи лица игнорируются полностью")
+	// До «Старта» ему ничего не уходит (Telegram и не позволит), Денис видит статус.
+	r.at(1, "10:00")
+	if len(r.tg.to(mentor)) != 0 {
+		t.Fatal("до «Старта» преподавателю не пишем")
+	}
+	r.say(denis, "/users")
+	contains(t, last(r, denis).Text, "Иван Петров — Преподаватель (добавлен, ещё не нажал «Старт»)")
+	// Преподаватель нажимает «Старт»: первое — памятка «Бот занятий Дениса…», затем запрос утверждения.
+	r.say(mentor, "/start")
+	got := r.tg.to(mentor)
+	if !strings.HasPrefix(got[0].Text, "Бот занятий Дениса.") {
+		t.Fatalf("первое сообщение преподавателю: %q", got[0].Text)
+	}
+	for _, msg := range got {
+		if strings.Contains(msg.Text, "Запрос отправлен") {
+			t.Fatal("никаких «запрос отправлен владельцу»")
+		}
+	}
+	contains(t, last(r, denis).Text, "нажал «Старт» — подключение преподавателя завершено")
+	r.say(denis, "/users")
+	contains(t, last(r, denis).Text, "Иван Петров — Преподаватель (подключён)")
+	// Повторно добавить нельзя, у преподавателя этой команды нет, посторонние — по-прежнему тишина.
+	r.say(denis, "/mentor_add 555 Кто-то")
+	contains(t, last(r, denis).Text, "уже добавлен")
+	r.say(mentor, "/mentor_add")
+	contains(t, last(r, mentor).Text, "только владельцу")
+	r.say(mentor, "/users")
+	contains(t, last(r, mentor).Text, "только владельцу")
+	n := len(r.tg.msgs)
+	r.say(555, "/start")
+	if len(r.tg.msgs) != n {
+		t.Fatal("посторонние — тишина")
+	}
+}
+
+func TestMentorAddByID(t *testing.T) {
+	r := newRig(t)
+	r.b.st.MentorID, r.b.st.MentorStarted = 0, false
+	r.say(denis, "/mentor_add abc")
+	contains(t, last(r, denis).Text, "Формат: /mentor_add ID Имя")
+	r.say(denis, "/mentor_add 111 Я сам") // свой ID
+	contains(t, last(r, denis).Text, "Формат")
+	r.say(denis, "/mentor_add 222 Иван Петров")
+	if r.b.st.MentorID != mentor || r.b.st.MentorName != "Иван Петров" {
+		t.Fatal("добавление по ID с именем")
+	}
+	r.click(mentor, "madd:ok") // подделка
+	r.say(denis, "/mentor_remove")
+	r.say(denis, "/mentor_add 222")
+	r.say(denis, "Пётр Иванов")
+	if r.b.st.MentorName != "Пётр Иванов" {
+		t.Fatal("имя отдельным сообщением")
 	}
 }
 
@@ -897,9 +974,6 @@ func TestFloodIsBounded(t *testing.T) {
 	t.Logf("нагрузка: сообщений %d, коммитов %d", len(r.tg.msgs), len(r.gh.commits))
 	if n := len(r.gh.commits); n > 5 {
 		t.Fatalf("сделано %d коммитов — запись не объединяется", n)
-	}
-	if n := len(r.b.st.AccessAsked); n > maxStrangers {
-		t.Fatalf("запомнено %d посторонних", n)
 	}
 	raw, _ := json.Marshal(r.b.st)
 	if len(raw) > 20000 {

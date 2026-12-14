@@ -159,7 +159,7 @@ func TestMentorCannotUseAnyAdminFunction(t *testing.T) {
 	r := newRig(t)
 	r.at(1, "10:00")
 	before, _ := json.Marshal(r.b.st)
-	for _, cmd := range []string{"/status", "/copies on", "/copies off", "/mentor_remove", "/skip 08.02 отпуск",
+	for _, cmd := range []string{"/status", "/users", "/mentor_add", "/mentor_add 555 Чужой", "/copies on", "/copies off", "/mentor_remove", "/skip 08.02 отпуск",
 		"/unskip 08.02", "/first_lesson 25.01.2027", "/journal_ok", "/STATUS", "/status@lessonbot", "/copies@lessonbot on"} {
 		r.say(mentor, cmd)
 		contains(t, last(r, mentor).Text, "только владельцу")
@@ -175,7 +175,7 @@ func TestMentorCannotUseAnyAdminFunction(t *testing.T) {
 		t.Logf("состояние изменилось только счётчиками: %d → %d байт", len(before), len(after))
 	}
 	for _, m := range r.tg.to(mentor) {
-		for _, admin := range []string{"/copies", "/skip", "/mentor_remove", "/first_lesson"} {
+		for _, admin := range []string{"/copies", "/skip", "/mentor_remove", "/mentor_add", "/users", "/first_lesson"} {
 			if strings.Contains(m.Text, admin) {
 				t.Fatalf("преподавателю показана команда владельца %s: %s", admin, m.Text)
 			}
@@ -256,7 +256,7 @@ func TestGroupChatsIgnored(t *testing.T) {
 	m2 := &tgMessage{From: &tgUser{ID: 999}, Text: "/start"}
 	m2.Chat = tgChat{ID: -100500, Type: "group"}
 	r.b.Handle(context.Background(), Update{UpdateID: 2, Message: m2})
-	if len(r.tg.msgs) != 0 || len(r.b.st.Dialogs) != 0 || len(r.b.st.AccessAsked) != 0 {
+	if len(r.tg.msgs) != 0 || len(r.b.st.Dialogs) != 0 {
 		t.Fatal("в группах бот не отвечает и ничего не делает")
 	}
 }
@@ -721,10 +721,8 @@ func TestMentorRemovedInTheMiddleOfForm(t *testing.T) {
 func TestApprovalFlow(t *testing.T) {
 	r := newRig(t)
 	r.b.st.Approval = Approval{}
-	r.b.st.MentorID = 0
-	r.say(mentor, "/start")
-	r.click(denis, "acc:222:mentor")
-	r.say(denis, "Иван Петров")
+	r.b.st.MentorID, r.b.st.MentorStarted = 0, false
+	addMentor(r)
 	m := last(r, mentor)
 	contains(t, m.Text, "утвердить программу")
 	contains(t, m.Text, "не меняется до конца обучения")
@@ -890,7 +888,7 @@ func (l *lockedBuf) String() string {
 
 var chaosTexts = []string{"", "ок", "разобрали срезы\nи списки", "07.02", "31.02", "15.03", "/status", "/copies on",
 	"/lesson", "/help", "/skip 08.02 тест", "## ДЗ", "| a | b |", "<b>жирный</b>", "**звёзды", "😀", strings.Repeat("я", 3600),
-	"Иван Петров", "заболел", "/mentor_remove", "/journal_ok", "/start"}
+	"Иван Петров", "заболел", "/mentor_remove", "/journal_ok", "/start", "/users", "/mentor_add", "/mentor_add 222 Иван"}
 
 func chaosYear(t *testing.T, seed int64, buf *lockedBuf) {
 	rng := rand.New(rand.NewSource(seed))
@@ -978,14 +976,14 @@ func chaosYear(t *testing.T, seed int64, buf *lockedBuf) {
 				r.say(denis, chaosTexts[rng.Intn(len(chaosTexts))])
 			case 7:
 				r.say(int64(900+rng.Intn(30)), "/start") // посторонние
+				r.sendContact(denis, int64(900+rng.Intn(30)), "Кто", "то")
 			case 8:
 				r.click(mentor, []string{"acc:901:mentor", "att:2027-13-45:yes", "form:../x:start", "f:v:evil",
 					"res:2027-02-01:revoke_yes", "appr:confirm", "hw:2027-02-01:fill"}[rng.Intn(7)])
 			case 9:
-				if r.b.st.MentorID == 0 && len(r.b.st.AccessAsked) > 0 { // Денис снова подключает преподавателя
+				if r.b.st.MentorID == 0 { // Денис снова добавляет преподавателя, тот нажимает «Старт»
+					r.say(denis, "/mentor_add 222 Иван Петров")
 					r.say(mentor, "/start")
-					r.click(denis, "acc:222:mentor")
-					r.say(denis, "Иван Петров")
 				}
 			}
 		}
@@ -1016,7 +1014,7 @@ func chaosYear(t *testing.T, seed int64, buf *lockedBuf) {
 		if strings.HasPrefix(m.Text, "Проверьте") || strings.HasPrefix(m.Text, "Записано") {
 			continue // эхо текста, который преподаватель написал сам
 		}
-		for _, admin := range []string{"/copies", "/skip", "/mentor_remove", "/first_lesson", "/journal_ok"} {
+		for _, admin := range []string{"/copies", "/skip", "/mentor_remove", "/mentor_add", "/users", "/first_lesson", "/journal_ok"} {
 			if strings.Contains(m.Text, admin) {
 				t.Fatalf("преподавателю ушла команда владельца: %s", m.Text)
 			}
