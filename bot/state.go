@@ -233,7 +233,7 @@ func LoadState(path string) (*State, error) {
 			} else {
 				*s = State{path: path, JournalLocked: true}
 				s.LoadNote = "Файл состояния и резервная копия повреждены — бот начал с чистого листа. Повреждённый файл: " + broken +
-					". Подключи преподавателя заново (/start у него). Журнал посещений в репозитории не перезаписывается, " +
+					". Добавь преподавателя заново: /mentor_add. Журнал посещений в репозитории не перезаписывается, " +
 					"пока ты не отправишь /journal_ok."
 			}
 		}
@@ -251,8 +251,17 @@ func LoadState(path string) (*State, error) {
 	return s, nil
 }
 
+// NewMemState — состояние без файла (браузерный эмулятор): ничего не сохраняется на диск.
+func NewMemState() *State {
+	return &State{Lessons: map[string]*Lesson{}, Dialogs: map[int64]*Dialog{}, AlertAt: map[string]time.Time{},
+		HWReports: map[string]*HWReport{}}
+}
+
 // Save атомарно записывает состояние: временный файл + rename.
 func (s *State) Save() error {
+	if s.path == "" {
+		return nil // состояние в памяти (эмулятор)
+	}
 	raw, err := json.Marshal(s)
 	if err != nil {
 		return err

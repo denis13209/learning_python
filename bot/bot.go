@@ -34,13 +34,6 @@ type Config struct {
 	TestClock bool
 }
 
-func newStore(cfg Config) Store {
-	if cfg.LocalRepo != "" {
-		return LocalStore{Root: cfg.LocalRepo}
-	}
-	return NewGitHub(cfg.GitHubAPI, cfg.Repo, cfg.Branch, cfg.GitHubToken)
-}
-
 // Расписание (МСК). Занятие — по понедельникам.
 const (
 	askFirst      = 10*60 + 0
@@ -81,7 +74,7 @@ func mustLoc(name string) *time.Location {
 // Bot — вся логика. Работает в одной горутине: без гонок данных.
 type Bot struct {
 	cfg  Config
-	tg   *Telegram
+	tg   Messenger
 	gh   Store
 	st   *State
 	now  func() time.Time
@@ -100,7 +93,7 @@ func NewBot(cfg Config, st *State) *Bot {
 		cfg.ApprovalDeadline = "2027-02-10"
 	}
 	return &Bot{cfg: cfg, st: st, now: time.Now,
-		tg: NewTelegram(cfg.TelegramAPI, cfg.BotToken),
+		tg: newMessenger(cfg),
 		gh: newStore(cfg)}
 }
 
@@ -235,11 +228,7 @@ func (b *Bot) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		b.Tick(ctx)
 		started := time.Now()
-		timeout := b.cfg.PollTimeout
-		if timeout <= 0 {
-			timeout = 20
-		}
-		ups, err := b.tg.Updates(ctx, b.st.UpdateOffset, timeout)
+		ups, err := b.tg.Updates(ctx, b.st.UpdateOffset, pollTimeout(b.clock(), b.cfg.PollTimeout))
 		if err != nil {
 			log.Printf("getUpdates: %v", err)
 			select {
@@ -1048,7 +1037,7 @@ func (b *Bot) startForm(ctx context.Context, date string) {
 	}
 	l := b.st.Lesson(date)
 	draft := &Form{}
-	if l.Form.HW != nil { // ДЗ, выданное без занятия, подставляется в анкету
+	if l.Record == RecHWOnly && l.Form.HW != nil { // ДЗ, выданное без занятия, подставляется в анкету; ДЗ отозванной анкеты — нет
 		hw := HW{Tasks: append([]HWTask(nil), l.Form.HW.Tasks...), Due: l.Form.HW.Due}
 		draft.HW, draft.HWSet = &hw, true
 	}

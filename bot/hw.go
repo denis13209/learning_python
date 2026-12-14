@@ -88,6 +88,44 @@ func validResult(r *HWResult, dir string) error {
 	return nil
 }
 
+// sameTaskText — текст задания из result.json совпадает с текстом из анкеты. ИИ читает файл занятия,
+// где строки задания, похожие на заголовок или таблицу, экранированы «\», а переносы строк значения не имеют.
+func sameTaskText(fromResult, fromForm string) bool {
+	norm := func(s string) string {
+		var out []string
+		for _, ln := range strings.Split(s, "\n") {
+			out = append(out, strings.TrimPrefix(strings.TrimSpace(ln), "\\"))
+		}
+		return oneLine(strings.Join(out, " "))
+	}
+	return norm(fromResult) == norm(fromForm)
+}
+
+// matchLessonHW — отчёт о ДЗ сверяется с анкетой: то же число заданий и тот же текст каждого.
+// Так наставник получает отчёт ровно о том ДЗ, которое выдал, а ошибка чтения анкеты ИИ видна сразу.
+func (b *Bot) matchLessonHW(r *HWResult, dir string) error {
+	l := b.st.Lessons[dir]
+	if l == nil {
+		return nil // занятие до запуска бота — сверять не с чем
+	}
+	switch {
+	case l.Record == RecRevoked:
+		return fmt.Errorf("анкета за %s отозвана — ДЗ по ней недействительно", dmy(dir))
+	case l.Record != RecSubmitted && l.Record != RecHWOnly:
+		return fmt.Errorf("анкеты за %s нет — ДЗ ещё не выдано", dmy(dir))
+	case l.Form.HW == nil || len(l.Form.HW.Tasks) == 0:
+		return fmt.Errorf("в анкете за %s ДЗ нет", dmy(dir))
+	case len(r.Tasks) != len(l.Form.HW.Tasks):
+		return fmt.Errorf("в анкете заданий %d, в отчёте %d", len(l.Form.HW.Tasks), len(r.Tasks))
+	}
+	for i, t := range r.Tasks {
+		if !sameTaskText(t.Text, l.Form.HW.Tasks[i].Text) {
+			return fmt.Errorf("задание %d: текст не совпадает с анкетой — нужен дословно из раздела «ДЗ», «Задание %d»", i+1, i+1)
+		}
+	}
+	return nil
+}
+
 // pollHomework раз в hwPollEvery ищет новые homework/ГГГГ-ММ-ДД/result.json.
 func (b *Bot) pollHomework(ctx context.Context, now time.Time) {
 	if now.Sub(b.st.LastHWPoll) < hwPollEvery {
@@ -118,6 +156,8 @@ func (b *Bot) pollHomework(ctx context.Context, now time.Time) {
 			rep.Invalid = err.Error()
 		} else if err := validResult(&rep.Result, e.Name); err != nil {
 			rep.Invalid = err.Error()
+		} else if err := b.matchLessonHW(&rep.Result, e.Name); err != nil {
+			rep.Invalid = err.Error()
 		}
 		b.st.HWReports[e.Name] = rep
 		if rep.Invalid != "" {
@@ -130,6 +170,15 @@ func (b *Bot) pollHomework(ctx context.Context, now time.Time) {
 		}
 		rep.NotifyAt = nextWindow(now)
 	}
+}
+
+// shortTask — начало текста задания, чтобы наставник сразу видел, о каком задании речь.
+func shortTask(s string) string {
+	r := []rune(oneLine(s))
+	if len(r) <= 60 {
+		return string(r)
+	}
+	return strings.TrimSpace(string(r[:57])) + "…"
 }
 
 func attemptsText(n int) string {
@@ -149,7 +198,7 @@ func (b *Bot) sendHWReports(ctx context.Context, now time.Time) {
 		}
 		var lines []string
 		for _, t := range r.Result.Tasks {
-			lines = append(lines, fmt.Sprintf("Задание %d — %s", t.N, attemptsText(t.Attempts)))
+			lines = append(lines, fmt.Sprintf("Задание %d «%s» — %s", t.N, shortTask(t.Text), attemptsText(t.Attempts)))
 		}
 		text := fmt.Sprintf("✅ Денис решил ДЗ от %s — все задания (%d) приняты ИИ-преподавателем %s.\n%s",
 			dmy(r.Dir), len(r.Result.Tasks), r.Result.AcceptedAt, strings.Join(lines, "\n"))

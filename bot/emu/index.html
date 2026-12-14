@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Эмулятор бота занятий</title>
+<meta name="claude:search" content="Интерактивный эмулятор Telegram-бота для занятий: два телефона рядом — преподаватель и ученик-владелец бота, управление часами бота, панель действий ИИ-преподавателя и просмотр файлов репозитория. Работает настоящий код бота, собранный для браузера; можно нажимать кнопки, писать команды и перематывать время к событиям расписания.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Libre+Caslon+Text:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1416);--ink:light-dark(#14161a,#e8eef0);--mute:light-dark(#5b6470,#9aa7ad);--rule:light-dark(#dfe3e7,#22313a);--teal:light-dark(#0b5d63,#5fc3c9);--panel:light-dark(#f4f7f8,#121d20);--chatbg:light-dark(#c6d9b5,#16241c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Libre Caslon Text",Georgia,serif;font-weight:400;margin:0}
+button{font:inherit;cursor:pointer}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.top{border-bottom:1px solid var(--rule);padding:18px 20px 14px;max-width:1400px;margin:0 auto}
+.top h1{font-size:clamp(28px,4vw,42px);line-height:1.05}
+.top p{margin:6px 0 0;color:var(--mute);max-width:820px}
+.clock{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:14px}
+.now{font-weight:700;font-size:18px;color:var(--teal);margin-right:6px;font-variant-numeric:tabular-nums}
+.chip{border:1px solid var(--rule);background:var(--panel);color:var(--ink);border-radius:999px;padding:8px 12px;min-height:40px;font-size:14px}
+.chip.main{background:var(--teal);color:#fff;border-color:var(--teal)}
+.chip:disabled{opacity:.5;cursor:wait}
+.busy{color:var(--mute);font-size:13px}
+</style>
+<header class="top">
+  <h1>Бот занятий — эмулятор</h1>
+  <p>Здесь работает настоящий код бота, собранный для браузера: те же правила, тексты и кнопки, что будут в Telegram. Слева — чат преподавателя, справа — твой чат как владельца. Часы бота двигаешь ты; что делает ИИ-преподаватель — кнопками справа внизу.</p>
+  <div class="clock">
+    <span class="now" id="now">загрузка бота…</span>
+    <button class="chip" data-add="1">+1 мин</button>
+    <button class="chip" data-add="10">+10 мин</button>
+    <button class="chip" data-add="60">+1 ч</button>
+    <span id="jumps" style="display:contents"></span>
+    <span class="busy" id="busy"></span>
+  </div>
+</header>
+
+<style>
+.grid{max-width:1400px;margin:0 auto;padding:16px 20px 28px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,.9fr);gap:18px}
+@media(max-width:1100px){.grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.side{grid-column:1/-1}}
+@media(max-width:720px){.grid{grid-template-columns:minmax(0,1fr)}}
+.phone{border:1px solid var(--rule);border-radius:22px;overflow:hidden;display:flex;flex-direction:column;height:min(78vh,760px);background:var(--chatbg)}
+.ph{display:flex;gap:10px;align-items:center;padding:10px 14px;background:#517da2;color:#fff}
+.ava{width:36px;height:36px;border-radius:50%;background:#f0b33d;display:grid;place-items:center;font-weight:700}
+.ph b{display:block;font-size:15px}.ph span{font-size:12px;opacity:.85}
+.feed{flex:1;overflow-y:auto;padding:10px;display:flex;flex-direction:column;gap:6px}
+.msg{max-width:92%;align-self:flex-start;background:#fff;color:#111;border-radius:12px 12px 12px 4px;padding:7px 10px;white-space:pre-wrap;overflow-wrap:anywhere;box-shadow:0 1px 1px rgba(0,0,0,.12);font-size:14px;line-height:1.4}
+.msg.me{align-self:flex-end;background:#e1fec6;border-radius:12px 12px 4px 12px}
+.msg a{color:#2a7ac0}
+.msg code{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;color:#c2185b}
+.msg pre{white-space:pre-wrap;background:#f1f4f6;border-radius:6px;padding:6px 8px;margin:4px 0;font:12px/1.4 ui-monospace,Menlo,monospace;color:#1d2b36}
+.msg pre code{color:#1d2b36}
+.ed{display:block;font-size:11px;color:#8a9a86;font-style:italic;margin-bottom:2px}
+.doc{display:block;font-size:12px;color:#2a7ac0;font-weight:600;margin-bottom:4px}
+.kb{display:flex;flex-direction:column;gap:4px;align-self:flex-start;width:min(92%,420px);margin-top:-2px}
+.kb div{display:flex;gap:4px}
+.kb button{flex:1;background:rgba(76,110,62,.62);color:#fff;border:0;border-radius:8px;padding:9px 6px;font-size:13.5px;font-weight:500;min-height:40px}
+.kb button:hover{background:rgba(60,90,50,.8)}
+.press{align-self:center;background:rgba(60,85,50,.5);color:#fff;font-size:12px;border-radius:12px;padding:3px 12px}
+.empty{align-self:center;margin:auto;color:#4c5a46;font-size:13px;text-align:center;max-width:260px;background:rgba(255,255,255,.55);padding:10px 12px;border-radius:12px}
+.rkb{background:#eef1f3;padding:6px;display:flex;gap:6px}
+.rkb button{flex:1;border:0;background:#fff;border-radius:8px;padding:11px;font-size:14px;color:#222;box-shadow:0 1px 1px rgba(0,0,0,.12)}
+.cmds{display:flex;gap:6px;overflow-x:auto;padding:6px 8px;background:#f7f8f9}
+.cmds button{flex:none;border:1px solid #d7dde2;background:#fff;color:#2a7ac0;border-radius:999px;padding:6px 10px;font-size:13px}
+.inp{display:flex;gap:6px;padding:8px;background:#fff;border-top:1px solid #e3e6e8}
+.inp textarea{flex:1;border:1px solid #d7dde2;border-radius:18px;padding:10px 14px;font-family:inherit;font-size:16px;line-height:1.3;background:#fff;color:#111;resize:none;max-height:120px}
+.inp button{border:0;background:#517da2;color:#fff;border-radius:18px;padding:0 16px;min-height:44px;font-weight:600}
+</style>
+<main class="grid">
+  <section class="phone" id="p222" aria-label="Чат преподавателя"></section>
+  <section class="phone" id="p111" aria-label="Чат Дениса"></section>
+
+  <style>
+  .side{display:flex;flex-direction:column;gap:14px}
+  .box{border:1px solid var(--rule);border-radius:14px;padding:14px;background:var(--panel)}
+  .box h2{font-size:20px;margin-bottom:8px}
+  .box p{margin:4px 0;color:var(--mute);font-size:13.5px}
+  .acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+  .acts button{border:1px solid var(--teal);background:transparent;color:var(--teal);border-radius:10px;padding:8px 10px;min-height:40px;font-size:13.5px;text-align:left}
+  .acts button:hover{background:var(--teal);color:#fff}
+  .note{font-size:13px;color:var(--ink);background:light-dark(#e7f2f2,#13292b);border-radius:8px;padding:8px 10px;margin-top:8px;display:none}
+  .st{font-size:13.5px;display:grid;grid-template-columns:auto 1fr;gap:2px 10px}
+  .st dt{color:var(--mute)}.st dd{margin:0}
+  ol{margin:6px 0 0;padding-left:20px;font-size:13.5px}ol li{margin:3px 0}
+  select{width:100%;font-size:16px;padding:8px;border-radius:8px;border:1px solid var(--rule);background:var(--bg);color:var(--ink)}
+  .file{max-height:320px;overflow:auto;white-space:pre-wrap;font:12px/1.45 ui-monospace,Menlo,monospace;background:var(--bg);border:1px solid var(--rule);border-radius:8px;padding:8px;margin-top:8px}
+  </style>
+  <aside class="side">
+    <div class="box">
+      <h2>Как проверить</h2>
+      <ol>
+        <li>Денис: <b>/mentor_add</b> → «👤 Выбрать преподавателя» → Иван Петров → «Как в контакте».</li>
+        <li>Преподаватель: <b>Старт</b> — памятка и запрос на утверждение программы.</li>
+        <li>Время → «Пн 10:00»: «Будете?» обоим; «Буду» у преподавателя — сразу сводка.</li>
+        <li>«14:00», «16:00», «18:30» — повтор, форс-мажор, фиксация отметок.</li>
+        <li>«18:55» — анкета у преподавателя: тема, что прошли, сложности, план, оценка, ДЗ.</li>
+        <li>ИИ: «Принять ДЗ полностью» → +10 мин → отчёт и «Показать решение».</li>
+        <li>«Следующий пн» — сводка-пример, «📄 Ваша анкета №1», <b>/forms</b>.</li>
+      </ol>
+      <p>До подключения преподаватель — посторонний: на «Старт» бот ему ничего не ответит.</p>
+    </div>
+    <div class="box">
+      <h2>ИИ-преподаватель</h2>
+      <p>Так ИИ кладёт файлы в репозиторий; бот их сам находит.</p>
+      <div class="acts">
+        <button id="aiBrief">Положить сводку к ближайшему занятию</button>
+        <button id="aiHW">Принять ДЗ полностью (result.json)</button>
+        <button id="aiBad">Положить кривой result.json</button>
+      </div>
+      <div class="note" id="aiNote"></div>
+    </div>
+    <div class="box">
+      <h2>Сбои и посторонние</h2>
+      <div class="acts">
+        <button id="fBlock">Преподаватель заблокировал бота</button>
+        <button id="fStranger">Посторонний пишет /start</button>
+        <button id="fReset">Начать заново</button>
+      </div>
+      <div class="note" id="fNote"></div>
+    </div>
+    <div class="box">
+      <h2>Состояние</h2>
+      <dl class="st" id="st"></dl>
+    </div>
+    <div class="box">
+      <h2>Репозиторий</h2>
+      <p>Файлы, которые бот записал бы в GitHub.</p>
+      <select id="fileSel" aria-label="Файл"></select>
+      <div class="file" id="fileView"></div>
+    </div>
+  </aside>
+</main>
+
+<style>
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;place-items:center;padding:16px;z-index:5}
+.modal.on{display:grid}
+.mbox{background:var(--bg);color:var(--ink);border-radius:14px;padding:16px;width:min(380px,100%)}
+.mbox h2{font-size:20px;margin-bottom:6px}
+.mbox button{display:block;width:100%;text-align:left;border:1px solid var(--rule);background:var(--panel);color:var(--ink);border-radius:10px;padding:12px;margin-top:8px;min-height:44px}
+</style>
+<div class="modal" id="pick" role="dialog" aria-modal="true" aria-labelledby="pickT">
+  <div class="mbox">
+    <h2 id="pickT">Выбор пользователя Telegram</h2>
+    <p style="color:var(--mute);font-size:13.5px;margin:0">Так выглядит стандартный выбор Telegram: твои чаты и контакты.</p>
+    <button data-pick="222">Иван Петров · @ivan_aqa</button>
+    <button data-pick="0">Отмена</button>
+  </div>
+</div>
+
+<script src="wasm_exec.js"></script>
+<script>
+{
+const DENIS = 111, MENTOR = 222, STRANGER = 333;
+const ROLES = {
+  [MENTOR]: {name: 'Преподаватель', sub: 'Иван Петров · чат преподавателя', cmds: ['/start', '/help', '/forms', '/lesson']},
+  [DENIS]: {name: 'Денис', sub: 'владелец бота, ученик', cmds: ['/help', '/status', '/users', '/forms', '/mentor_add', '/copies on', '/copies off', '/skip 15.02 отпуск', '/unskip 15.02', '/mentor_remove']}
+};
+let seed = null, pos = 0, chats = {}, blocked = false, selFile = '';
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const linkify = s => esc(s).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+
+function freshChats() {
+  chats = {};
+  for (const id of [DENIS, MENTOR, STRANGER]) chats[id] = {msgs: [], byId: {}, reply: null};
+}
+
+function apply(e) {
+  const c = chats[e.chat]; if (!c) return;
+  if (e.kind === 'bot' || e.kind === 'doc') {
+    const m = {id: e.id, kind: e.kind, text: e.text, html: !!e.html, buttons: e.buttons || null, file: e.file || ''};
+    c.msgs.push(m); c.byId[e.id] = m;
+    if (e.reply && e.reply.length) c.reply = e.reply;
+    if (e.data === 'remove_keyboard') c.reply = null;
+  } else if (e.kind === 'edit') {
+    const m = c.byId[e.id];
+    if (m) { m.text = e.text; m.buttons = e.buttons || null; m.html = false; m.edited = true; }
+    else c.msgs.push({kind: 'bot', text: e.text, buttons: e.buttons || null, edited: true});
+  } else if (e.kind === 'markup_removed') {
+    const m = c.byId[e.id]; if (m) { m.buttons = null; m.edited = true; }
+  } else if (e.kind === 'user_text') c.msgs.push({kind: 'me', text: e.text || '(стикер)'});
+  else if (e.kind === 'user_pick') c.msgs.push({kind: 'me', text: '👤 ' + e.text});
+  else if (e.kind === 'user_button') c.msgs.push({kind: 'press', text: e.text});
+}
+
+function phone(id) {
+  const r = ROLES[id], c = chats[id], el = $('p' + id);
+  const feed = c.msgs.length ? c.msgs.map(m => {
+    if (m.kind === 'me') return `<div class="msg me">${esc(m.text)}</div>`;
+    if (m.kind === 'press') return `<div class="press">нажата кнопка «${esc(m.text)}»</div>`;
+    const body = m.html ? m.text : linkify(m.text);
+    const head = m.edited ? '<span class="ed">изменено ботом</span>' : m.kind === 'doc' ? `<span class="doc">📄 ${esc(m.file)}</span>` : '';
+    const kb = m.buttons && m.buttons.length ? `<div class="kb">${m.buttons.map(row => `<div>${row.map(b =>
+      `<button data-chat="${id}" data-msg="${m.id}" data-cb="${esc(b.callback_data)}">${esc(b.text)}</button>`).join('')}</div>`).join('')}</div>` : '';
+    return `<div class="msg">${head}${m.kind === 'doc' ? '<pre>' + esc(m.text) + '</pre>' : body}</div>${kb}`;
+  }).join('') : `<div class="empty">${id === MENTOR ? 'Чат пуст. Пока Денис не добавил преподавателя, бот ему не отвечает — даже на «Старт».' : 'Чат пуст. Начни с /mentor_add или перемотай время к понедельнику 10:00.'}</div>`;
+  const rkb = c.reply ? `<div class="rkb">${c.reply.map(t => `<button data-rkb="${esc(t)}">${esc(t)}</button>`).join('')}</div>` : '';
+  el.innerHTML = `<div class="ph"><div class="ava">${r.name[0]}</div><div><b>${r.name}</b><span>${r.sub}</span></div></div>
+    <div class="feed">${feed}</div>${rkb}
+    <div class="cmds">${r.cmds.map(t => `<button data-cmd="${esc(t)}" data-chat="${id}">${esc(t)}</button>`).join('')}</div>
+    <form class="inp" data-chat="${id}"><textarea rows="1" placeholder="Сообщение" title="Enter — отправить, Shift+Enter — новая строка" aria-label="Сообщение — ${r.name}"></textarea><button>Отправить</button></form>`;
+  const f = el.querySelector('.feed'); f.scrollTop = f.scrollHeight;
+}
+
+const WD = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
+function parseNow() {
+  const [d, t] = lessonbot.now().split(' '); const [y, mo, da] = d.split('-').map(Number); const [h, mi] = t.split(':').map(Number);
+  return new Date(Date.UTC(y, mo - 1, da, h, mi));
+}
+const fmt = dt => dt.toISOString().slice(0, 16).replace('T', ' ');
+function nextAt(hh, mm, wd) { // ближайший момент hh:mm (и день недели wd), строго позже текущего
+  const now = parseNow(), t = new Date(now);
+  t.setUTCHours(hh, mm, 0, 0);
+  while (t <= now || (wd !== undefined && t.getUTCDay() !== wd)) t.setUTCDate(t.getUTCDate() + 1);
+  return fmt(t);
+}
+const JUMPS = [
+  ['Пн 10:00', 10, 0, 1], ['14:00', 14, 0], ['16:00', 16, 0], ['18:30', 18, 30], ['18:55', 18, 55], ['20:00', 20, 0], ['22:00', 22, 0],
+  ['Вт 10:00', 10, 0, 2], ['Вс 21:00', 21, 0, 0], ['Следующий пн 09:58', 9, 58, 1]
+];
+
+function status() {
+  const s = JSON.parse(lessonbot.status()), now = parseNow();
+  $('now').textContent = `${WD[now.getUTCDay()]} ${s.now.slice(8, 10)}.${s.now.slice(5, 7)}.${s.now.slice(0, 4)} ${s.now.slice(11)} МСК`;
+  const last = (s.lessons || []).slice(-3).map(l => `${l.date.slice(8)}.${l.date.slice(5, 7)}: ${esc(l.outcome)}`).join('<br>') || '—';
+  $('st').innerHTML = `<dt>Преподаватель</dt><dd>${s.mentor ? esc(s.mentor) + (s.mentorStarted ? ' — подключён' : ' — добавлен, ещё не нажал «Старт»') : 'не добавлен'}</dd>
+    <dt>Программа</dt><dd>${esc(s.approval)}</dd><dt>Занятия</dt><dd>${last}</dd>`;
+  const files = JSON.parse(lessonbot.files()), names = Object.keys(files).sort();
+  if (!selFile || !(selFile in files)) selFile = names.find(n => n.startsWith('mentor/lessons/')) || 'mentor/attendance.md';
+  $('fileSel').innerHTML = names.map(n => `<option ${n === selFile ? 'selected' : ''}>${esc(n)}</option>`).join('');
+  $('fileView').textContent = files[selFile] || '';
+}
+
+function pull() {
+  const evs = JSON.parse(lessonbot.log(pos)) || []; pos += evs.length;
+  evs.forEach(apply);
+  phone(MENTOR); phone(DENIS); status();
+}
+
+function busy(fn, label) {
+  document.querySelectorAll('.clock button').forEach(b => b.disabled = true);
+  $('busy').textContent = label || 'бот работает…';
+  setTimeout(() => { try { fn(); pull(); } finally { document.querySelectorAll('.clock button').forEach(b => b.disabled = false); $('busy').textContent = ''; } }, 30);
+}
+const note = (id, t) => { const n = $(id); n.textContent = t; n.style.display = t ? 'block' : 'none'; };
+
+function reset() {
+  freshChats(); pos = 0; blocked = false; selFile = '';
+  lessonbot.reset(JSON.stringify(seed.files)); pull();
+  note('aiNote', ''); note('fNote', ''); $('fBlock').textContent = 'Преподаватель заблокировал бота';
+}
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.cb !== undefined) { lessonbot.click(+b.dataset.chat, +b.dataset.msg, b.dataset.cb, b.textContent); pull(); return; }
+  if (b.dataset.cmd) { lessonbot.say(+b.dataset.chat, b.dataset.cmd); pull(); return; }
+  if (b.dataset.rkb) { $('pick').classList.add('on'); $('pick').querySelector('button').focus(); return; }
+  if (b.dataset.pick !== undefined) {
+    $('pick').classList.remove('on');
+    if (+b.dataset.pick) { lessonbot.pick(MENTOR, 'Иван', 'Петров', 'ivan_aqa'); pull(); }
+    return;
+  }
+  if (b.dataset.add) { busy(() => lessonbot.advanceMinutes(+b.dataset.add)); return; }
+  if (b.dataset.jump !== undefined) { const j = JUMPS[+b.dataset.jump]; busy(() => lessonbot.advanceTo(nextAt(j[1], j[2], j[3])), 'перематываю время…'); return; }
+});
+document.addEventListener('submit', e => {
+  e.preventDefault();
+  const f = e.target, inp = f.querySelector('textarea'), t = inp.value.trim(); if (!t) return;
+  lessonbot.say(+f.dataset.chat, t); inp.value = ''; pull();
+  const again = $('p' + f.dataset.chat).querySelector('textarea'); again && again.focus();
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') $('pick').classList.remove('on');
+  if (e.key === 'Enter' && !e.shiftKey && e.target.matches('.inp textarea')) { e.preventDefault(); e.target.form.requestSubmit(); }
+});
+$('fileSel').addEventListener('change', e => { selFile = e.target.value; status(); });
+
+function nextLessonDate() {
+  const now = parseNow(), t = new Date(now);
+  if (!(now.getUTCDay() === 1 && now.getUTCHours() < 18)) { do t.setUTCDate(t.getUTCDate() + 1); while (t.getUTCDay() !== 1); }
+  return fmt(t).slice(0, 10);
+}
+$('aiBrief').onclick = () => {
+  const d = nextLessonDate();
+  lessonbot.putFile(`mentor/briefs/${d}.md`, seed.brief.replace('2027-02-08', d));
+  note('aiNote', `Сводка mentor/briefs/${d}.md в репозитории. Преподаватель получит её сразу после «Буду».`); pull();
+};
+$('aiHW').onclick = () => {
+  const s = JSON.parse(lessonbot.status());
+  const l = (s.lessons || []).filter(x => x.hw && x.hw.tasks && x.hw.tasks.length).pop();
+  if (!l) { note('aiNote', 'Сначала нужно ДЗ: преподаватель выдаёт его в анкете (18:55) или без занятия.'); return; }
+  const tasks = l.hw.tasks.map((t, i) => ({n: i + 1, text: t.text, files: [`task_${i + 1}.py`], run: `python task_${i + 1}.py`,
+    output: i ? 'проверка пройдена' : 'Лет: 2\nМесяцев: 5\nСтаж: 29 мес.', attempts: i ? 3 : 1}));
+  tasks.forEach((t, i) => lessonbot.putFile(`homework/${l.date}/task_${i + 1}.py`, `# Задание ${i + 1}\n# ${t.text.split('\n')[0]}\n\ndef main():\n    years = int(input("Лет: "))\n    months = int(input("Месяцев: "))\n    print(f"Стаж: {years * 12 + months} мес.")\n\n\nif __name__ == "__main__":\n    main()\n`));
+  lessonbot.putFile(`homework/${l.date}/result.json`, JSON.stringify({lesson: l.date, accepted_at: s.now.slice(8, 10) + '.' + s.now.slice(5, 7) + ' ' + s.now.slice(11),
+    summary: tasks.length > 1 ? 'задание 2 — с 3-й попытки: путал относительный и абсолютный путь; закрыто подводящими задачами' : 'все задания — с первой попытки', tasks}));
+  note('aiNote', `ИИ принял ДЗ от ${l.date.slice(8)}.${l.date.slice(5, 7)}. Бот проверяет папку раз в 5 минут: перемотай время (+10 мин). Отчёт приходит с 10:00 до 20:00, иначе — в 10:01.`); pull();
+};
+$('aiBad').onclick = () => {
+  const d = nextLessonDate();
+  lessonbot.putFile(`homework/${d}/result.json`, '{"lesson": "сломано"');
+  note('aiNote', 'Кривой отчёт в репозитории. Через 5 минут бота Денису придёт описание ошибки, преподавателю — ничего.'); pull();
+};
+$('fBlock').onclick = () => {
+  blocked = !blocked; lessonbot.block(MENTOR, blocked);
+  $('fBlock').textContent = blocked ? 'Преподаватель разблокировал бота' : 'Преподаватель заблокировал бота';
+  note('fNote', blocked ? 'Сообщения преподавателю не доходят. При первой неудачной отправке Денис получит одно предупреждение.' : 'Разблокировано: сообщения снова доходят.');
+};
+$('fStranger').onclick = () => {
+  const before = pos; lessonbot.say(STRANGER, '/start'); pull();
+  const got = chats[STRANGER].msgs.filter(m => m.kind === 'bot').length;
+  note('fNote', got ? 'Бот ответил постороннему — это ошибка!' : 'Посторонний написал /start — бот не ответил ничего, Денису тоже ничего не пришло.');
+};
+$('fReset').onclick = reset;
+$('jumps').innerHTML = JUMPS.map((j, i) => `<button class="chip${i === 0 ? ' main' : ''}" data-jump="${i}">→ ${j[0]}</button>`).join('');
+
+window.lessonbotReady = () => reset();
+(async () => {
+  try {
+    seed = await (await fetch('seed.json')).json();
+    const go = new Go();
+    const res = await WebAssembly.instantiateStreaming(fetch('bot.wasm'), go.importObject)
+      .catch(async () => WebAssembly.instantiate(await (await fetch('bot.wasm')).arrayBuffer(), go.importObject));
+    go.run(res.instance);
+  } catch (err) {
+    $('now').textContent = 'Не удалось загрузить бота: ' + err.message;
+  }
+})();
+}
+</script>
+</body>
+</html>

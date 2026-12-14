@@ -18,8 +18,6 @@ type Store interface {
 	ExpiresAt() time.Time // срок токена; нулевое — неизвестен
 }
 
-func (g *GitHub) ExpiresAt() time.Time { return g.Expires }
-
 // LocalStore — папка вместо репозитория: для проверки бота на своём компьютере без GitHub.
 type LocalStore struct{ Root string }
 
