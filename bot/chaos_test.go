@@ -746,6 +746,7 @@ func TestApprovalFlow(t *testing.T) {
 	contains(t, f, "dict comprehension")
 	contains(t, last(r, denis).Text, "предложил правку")
 	r.click(mentor, "appr:yes")
+	contains(t, timelineText(r), "Ваши правки (1) утверждаются вместе с программой")
 	if r.b.st.Approval.Status != "" {
 		t.Fatal("первое нажатие — только вопрос-подтверждение")
 	}
@@ -1283,14 +1284,21 @@ func TestViewPastForms(t *testing.T) {
 	}
 	r.say(mentor, "/forms")
 	m := last(r, mentor)
-	contains(t, m.Text, "Анкеты о занятиях (11)")
-	if len(m.KB) != formsPage+1 || !strings.HasPrefix(m.KB[0][0].Text, "📄 12.04.2027 · ") {
-		t.Fatalf("8 анкет на странице, новые сверху, и «Раньше»: %+v", m.KB[0])
+	contains(t, m.Text, "всего 11, пронумерованы по датам (№1 — первое занятие). Показаны №4–№11")
+	if len(m.KB) != formsPage+1 || !strings.HasPrefix(m.KB[0][0].Text, "📄 4. 22.02.2027 · ") ||
+		!strings.HasPrefix(m.KB[7][0].Text, "📄 11. 12.04.2027 · ") {
+		t.Fatalf("8 последних анкет по порядку дат с номерами и «Раньше»: %+v %+v", m.KB[0], m.KB[7])
 	}
 	r.click(mentor, m.KB[formsPage][0].Data) // «Раньше»
+	r.tg.mu.Lock()
+	e := r.tg.timeline[len(r.tg.timeline)-1]
+	r.tg.mu.Unlock()
+	if !strings.Contains(e.Text, "Показаны №1–№3") || !strings.HasPrefix(e.Buttons[0][0].Text, "📄 1. 01.02.2027") || e.Buttons[3][0].Text != "Позже ▶️" {
+		t.Fatalf("первая страница: %q %+v", e.Text, e.Buttons)
+	}
 	r.click(mentor, "fv:2027-02-01")
 	got := last(r, mentor)
-	contains(t, got.Text, "Анкета о занятии 01.02.2027 · отправлена 01.02.2027 18:55")
+	contains(t, got.Text, "Анкета №1 о занятии 01.02.2027 · отправлена 01.02.2027 18:55")
 	contains(t, got.Text, "Запись окончательная")
 	if got.KB != nil {
 		t.Fatal("закрытая запись — без кнопок")
@@ -1324,7 +1332,7 @@ func TestBriefComesWithPastFormButtons(t *testing.T) {
 	r.click(mentor, "att:2027-02-08:yes")
 	m := last(r, mentor)
 	contains(t, m.Text, "Ваши записи о прошлых занятиях")
-	if m.KB[0][0].Text != "📄 Ваша анкета от 01.02.2027" || m.KB[1][0].Data != "fl:0" {
+	if m.KB[0][0].Text != "📄 Ваша анкета №1 от 01.02.2027" || m.KB[1][0].Data != "fl:0" {
 		t.Fatal(m.KB)
 	}
 }

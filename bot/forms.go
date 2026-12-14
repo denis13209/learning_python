@@ -123,7 +123,7 @@ func (l *Lesson) trackResult(id int64) {
 
 // ---------------------------------------------------------------- просмотр анкет
 
-// records — занятия с записью, новые сверху.
+// records — занятия с записью по порядку дат: №1 — самая ранняя.
 func (b *Bot) records() []*Lesson {
 	var out []*Lesson
 	for _, l := range b.st.Lessons {
@@ -131,18 +131,29 @@ func (b *Bot) records() []*Lesson {
 			out = append(out, l)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Date > out[j].Date })
+	sort.Slice(out, func(i, j int) bool { return out[i].Date < out[j].Date })
 	return out
 }
 
-func recordLabel(l *Lesson) string {
-	if l.Record == RecHWOnly {
-		return dmy(l.Date) + " · ДЗ без занятия"
+// recordNo — номер записи по порядку дат (1 — первая), 0 — записи нет.
+func (b *Bot) recordNo(date string) int {
+	for i, l := range b.records() {
+		if l.Date == date {
+			return i + 1
+		}
 	}
-	return dmy(l.Date) + " · " + truncate(oneLine(l.Form.Topic), 34)
+	return 0
 }
 
-// showForms — список анкет (/forms): кнопка на каждую, по 8 на странице.
+func recordLabel(n int, l *Lesson) string {
+	if l.Record == RecHWOnly {
+		return fmt.Sprintf("%d. %s · ДЗ без занятия", n, dmy(l.Date))
+	}
+	return fmt.Sprintf("%d. %s · %s", n, dmy(l.Date), truncate(oneLine(l.Form.Topic), 30))
+}
+
+// showForms — список анкет (/forms), пронумерованный по датам: №1 — первое занятие. По 8 на странице;
+// первой открывается страница с последними анкетами. offset — сколько последних анкет пропустить (листание назад).
 func (b *Bot) showForms(ctx context.Context, role string, offset int, cb *tgCallback) {
 	recs := b.records()
 	if len(recs) == 0 {
@@ -152,18 +163,27 @@ func (b *Bot) showForms(ctx context.Context, role string, offset int, cb *tgCall
 	if offset < 0 || offset >= len(recs) {
 		offset = 0
 	}
+	end := len(recs) - offset
+	start := end - formsPage
+	if start < 0 {
+		start = 0
+	}
 	var kb Keyboard
-	end := offset + formsPage
-	if end > len(recs) {
-		end = len(recs)
+	for i := start; i < end; i++ {
+		kb = append(kb, []Button{{"📄 " + recordLabel(i+1, recs[i]), "fv:" + recs[i].Date}})
 	}
-	for _, l := range recs[offset:end] {
-		kb = append(kb, []Button{{"📄 " + recordLabel(l), "fv:" + l.Date}})
+	var nav []Button
+	if start > 0 {
+		nav = append(nav, Button{"◀️ Раньше", "fl:" + strconv.Itoa(len(recs)-start)})
 	}
-	if end < len(recs) {
-		kb = append(kb, []Button{{"◀️ Раньше", "fl:" + strconv.Itoa(end)}})
+	if offset > 0 {
+		nav = append(nav, Button{"Позже ▶️", "fl:" + strconv.Itoa(max(offset-formsPage, 0))})
 	}
-	text := fmt.Sprintf("Анкеты о занятиях (%d), новые сверху. Нажмите дату, чтобы посмотреть.", len(recs))
+	if nav != nil {
+		kb = append(kb, nav)
+	}
+	text := fmt.Sprintf("Анкеты о занятиях: всего %d, пронумерованы по датам (№1 — первое занятие). Показаны №%d–№%d. "+
+		"Нажмите, чтобы посмотреть.", len(recs), start+1, end)
 	if cb != nil {
 		b.edit(ctx, cb, text, kb)
 		return
@@ -178,9 +198,10 @@ func (b *Bot) showForm(ctx context.Context, role, date string) {
 		b.send(ctx, role, "Анкеты за эту дату нет.", nil)
 		return
 	}
-	head := "Анкета о занятии " + dmy(date)
+	n := b.recordNo(date)
+	head := fmt.Sprintf("Анкета №%d о занятии %s", n, dmy(date))
 	if l.Record == RecHWOnly {
-		head = "ДЗ без занятия " + dmy(date)
+		head = fmt.Sprintf("Запись №%d — ДЗ без занятия %s", n, dmy(date))
 	}
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "%s · отправлена %s\n\n%s", head, stamp(l.Form.SubmittedAt.In(msk)), previewOf(l.Record == RecHWOnly, &l.Form))
@@ -204,17 +225,17 @@ func (b *Bot) showForm(ctx context.Context, role, date string) {
 // sendRecordButtons — после сводки: быстрый доступ к своей последней анкете и ко всем анкетам.
 func (b *Bot) sendRecordButtons(ctx context.Context, today string) {
 	var prev *Lesson
-	for _, l := range b.records() {
+	n := 0
+	for i, l := range b.records() {
 		if l.Date < today {
-			prev = l
-			break
+			prev, n = l, i+1
 		}
 	}
 	if prev == nil {
 		return
 	}
 	b.send(ctx, RoleMentor, "Ваши записи о прошлых занятиях — чтобы вспомнить, что вы писали:",
-		Keyboard{{{"📄 Ваша анкета от " + dmy(prev.Date), "fv:" + prev.Date}}, {{"📚 Все мои анкеты", "fl:0"}}})
+		Keyboard{{{fmt.Sprintf("📄 Ваша анкета №%d от %s", n, dmy(prev.Date)), "fv:" + prev.Date}}, {{"📚 Все мои анкеты", "fl:0"}}})
 }
 
 // setCommands — меню команд у Дениса и преподавателя; у посторонних меню нет.

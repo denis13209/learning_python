@@ -46,8 +46,12 @@ func (b *Bot) approvalButton(ctx context.Context, uid int64, action string, cb *
 	}
 	switch action {
 	case "yes":
-		b.edit(ctx, cb, "Подтвердите: после утверждения программа не меняется до конца обучения — ни темы, ни порядок, ни планка.",
-			Keyboard{{{"Да, утверждаю", "appr:confirm"}}, {{"Назад", "appr:back"}}})
+		text := "Подтвердите: после утверждения программа не меняется до конца обучения — ни темы, ни порядок, ни планка."
+		if n := len(b.st.Approval.Edits); n > 0 {
+			text += fmt.Sprintf("\n\nВаши правки (%d) утверждаются вместе с программой: ИИ-преподаватель внесёт ещё не внесённые "+
+				"в ближайшем занятии — это будет последнее изменение.", n)
+		}
+		b.edit(ctx, cb, text, Keyboard{{{"Да, утверждаю", "appr:confirm"}}, {{"Назад", "appr:back"}}})
 	case "back":
 		b.edit(ctx, cb, "Программа ждёт утверждения до "+dmy(b.cfg.ApprovalDeadline)+".\n"+b.programURL(), approvalKeyboard())
 	case "confirm":
