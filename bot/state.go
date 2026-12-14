@@ -36,6 +36,8 @@ type Mark struct {
 	// SilenceNoted — второму участнику сообщено, что этот не ответил.
 	SilenceNoted bool  `json:"silence_noted,omitempty"`
 	MsgID        int64 `json:"msg_id,omitempty"` // сообщение с кнопками
+	// MsgIDs — все сообщения с кнопками отметки (10:00 и повтор в 14:00): в 18:30 кнопки убираются из каждого.
+	MsgIDs []int64 `json:"msg_ids,omitempty"`
 	// Отложенное уведомление второму участнику об итоговом решении.
 	NotifyAt       time.Time `json:"notify_at"`
 	NotifiedAnswer string    `json:"notified_answer,omitempty"`
@@ -89,10 +91,12 @@ type Lesson struct {
 	DeadlineDone bool             `json:"deadline_done"`
 	BriefSent    bool             `json:"brief_sent"`
 	HWOffered    bool             `json:"hw_offered"`
-	FormAsked    bool             `json:"form_asked"`
-	FormAskedAt  time.Time        `json:"form_asked_at"`
-	FormReminded bool             `json:"form_reminded"`
-	MissingNoted bool             `json:"missing_noted"`
+	// Locked — 18:30: отметки о посещении зафиксированы окончательно и больше не меняются.
+	Locked       bool      `json:"locked,omitempty"`
+	FormAsked    bool      `json:"form_asked"`
+	FormAskedAt  time.Time `json:"form_asked_at"`
+	FormReminded bool      `json:"form_reminded"`
+	MissingNoted bool      `json:"missing_noted"`
 	// MissedNoted — бот не работал в этот понедельник; Денису и наставнику сообщено.
 	MissedNoted bool `json:"missed_noted,omitempty"`
 	// NotHeld — бот не работал, наставник подтвердил, что занятия не было.
