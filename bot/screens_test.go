@@ -7,7 +7,6 @@ package main
 // Запуск: SCREENS_OUT=/tmp/screens.json go test -run TestScreens ./...
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"testing"
@@ -88,19 +87,21 @@ func TestScreens(t *testing.T) {
 	{
 		r := newRig(t)
 		r.b.st.Approval = Approval{}
-		r.b.st.MentorID = 0
+		r.b.st.MentorID, r.b.st.MentorName, r.b.st.MentorStarted = 0, "", false
 		r.at(1, "09:00")
+		r.say(999, "/start") // посторонний нашёл бота — тишина
 		m := mark(r)
-		r.upd++
-		start := &tgMessage{From: &tgUser{ID: mentor, FirstName: "Иван", Username: "ivan_aqa"}, Text: "/start"}
-		start.Chat = tgChat{ID: mentor, Type: "private"}
-		r.tg.record(event{Chat: mentor, Kind: "user_text", Text: "/start"})
-		r.b.Handle(context.Background(), Update{UpdateID: r.upd, Message: start})
-		r.click(denis, "acc:222:mentor")
-		r.say(denis, "Иван Петров")
-		shot(r, m, "d-access", "denis", "Подключение преподавателя", "Посторонний пишет /start — Денис выбирает роль и подписывает участника. Без этого бот никому не отвечает.")
-		shot(r, m, "m-access", "mentor", "Подключение: первые сообщения", "После подтверждения — памятка и сразу запрос на утверждение программы.")
+		r.say(denis, "/mentor_add")
+		r.sendContact(denis, mentor, "Иван", "Петров")
+		r.click(denis, "madd:ok")
+		r.say(denis, "/users")
+		m1 := mark(r)
+		r.say(mentor, "/start")
+		r.say(denis, "/users")
+		shot(r, m, "d-access", "denis", "Денис добавляет преподавателя", "Только Денис добавляет участников: контактом (скрепка → Контакт) или командой /mentor_add ID Имя. Посторонним, нашедшим бота поиском, бот не отвечает вовсе — и Денису о них ничего не приходит.")
+		shot(r, m1, "m-access", "mentor", "Преподаватель нажимает «Старт»", "Первое сообщение — памятка «Бот занятий Дениса…», сразу за ней — запрос на утверждение программы.")
 		m = mark(r)
+		m1x := m
 		r.click(mentor, "appr:edit")
 		r.say(mentor, "T10 — добавить задачи на dict comprehension")
 		shot(r, m, "m-approve-edit", "mentor", "Предложить правку программы", "Правка записывается в mentor/approval.md и уходит Денису.")
@@ -109,7 +110,7 @@ func TestScreens(t *testing.T) {
 		r.click(mentor, "appr:confirm")
 		r.click(mentor, "appr:edit")
 		shot(r, m2, "m-approve", "mentor", "Утверждение программы", "Двойное подтверждение. После утверждения кнопки больше ничего не меняют.")
-		shot(r, m, "d-approve", "denis", "Денису: правка и утверждение", "Денис узнаёт о каждой правке и об утверждении.")
+		shot(r, m1x, "d-approve", "denis", "Денису: правка и утверждение", "Денис узнаёт о каждой правке и об утверждении.")
 	}
 	// ---------- Понедельник: посещение и сводка
 	{

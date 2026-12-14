@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -28,9 +29,13 @@ func (b *Bot) adminCommand(ctx context.Context, cmd, arg string) bool {
 		if b.st.MentorID != 0 {
 			delete(b.st.Dialogs, b.st.MentorID)
 		}
-		b.st.MentorID, b.st.MentorName, b.st.MentorBlocked = 0, "", false
-		b.st.AccessAsked = map[int64]bool{}
-		b.send(ctx, RoleStudent, "Преподаватель отключён от бота. Новый преподаватель подключается командой /start.", nil)
+		b.st.MentorID, b.st.MentorName, b.st.MentorBlocked, b.st.MentorStarted = 0, "", false, false
+		b.send(ctx, RoleStudent, "Преподаватель отключён от бота: больше он ничего не получает, бот ему не отвечает. "+
+			"Добавить нового — /mentor_add.", nil)
+	case "/mentor_add":
+		b.startMentorAdd(ctx, arg)
+	case "/users":
+		b.send(ctx, RoleStudent, b.usersText(), nil)
 	case "/skip", "/unskip":
 		dateArg, reason, _ := strings.Cut(arg, " ")
 		date, ok := b.mondayArg(dateArg)
@@ -67,6 +72,111 @@ func (b *Bot) adminCommand(ctx context.Context, cmd, arg string) bool {
 		return false
 	}
 	return true
+}
+
+// ---------------------------------------------------------------- участники
+
+// startMentorAdd — Денис добавляет преподавателя: контактом (скрепка → Контакт) или командой «/mentor_add ID Имя».
+// Посторонним бот не отвечает вовсе, поэтому заранее добавленный — единственный, кто, кроме Дениса, может работать с ботом.
+func (b *Bot) startMentorAdd(ctx context.Context, arg string) {
+	if b.st.MentorID != 0 {
+		b.send(ctx, RoleStudent, "Преподаватель уже добавлен: "+b.st.MentorName+". Чтобы заменить — сначала /mentor_remove.", nil)
+		return
+	}
+	if arg != "" {
+		idStr, name, _ := strings.Cut(arg, " ")
+		id, err := strconv.ParseInt(idStr, 10, 64)
+		if err != nil || id <= 0 || id == b.cfg.AdminID {
+			b.send(ctx, RoleStudent, "Формат: /mentor_add ID Имя, например /mentor_add 123456789 Иван Петров. "+
+				"Или просто /mentor_add и отправь контакт преподавателя.", nil)
+			return
+		}
+		d := &Dialog{Kind: "mentor_add", Step: "name", Field: idStr}
+		b.st.Dialogs[b.cfg.AdminID] = d
+		if strings.TrimSpace(name) != "" {
+			b.finishMentorAdd(ctx, b.cfg.AdminID, d, name)
+			return
+		}
+		b.send(ctx, RoleStudent, "Как подписать преподавателя? Напиши имя одним сообщением, например «Иван Петров».", nil)
+		return
+	}
+	b.st.Dialogs[b.cfg.AdminID] = &Dialog{Kind: "mentor_add", Step: "contact"}
+	b.send(ctx, RoleStudent, "Добавление преподавателя. Отправь его контакт: скрепка 📎 → «Контакт» → выбери преподавателя. "+
+		"Контакт должен быть с аккаунтом Telegram.\n\nНет в контактах — отправь /mentor_add ID Имя "+
+		"(свой ID преподаватель узнает у @userinfobot).", nil)
+}
+
+func (b *Bot) mentorAddInput(ctx context.Context, uid int64, d *Dialog, m *tgMessage) {
+	switch d.Step {
+	case "contact":
+		c := m.Contact
+		if c == nil {
+			b.send(ctx, RoleStudent, "Нужен контакт: скрепка 📎 → «Контакт». Отменить — /mentor_remove.", nil)
+			return
+		}
+		if c.UserID == 0 {
+			b.send(ctx, RoleStudent, "У этого контакта не виден аккаунт Telegram. Попроси преподавателя узнать свой ID у @userinfobot "+
+				"и отправь /mentor_add ID Имя.", nil)
+			return
+		}
+		if c.UserID == b.cfg.AdminID {
+			b.send(ctx, RoleStudent, "Это твой собственный контакт. Отправь контакт преподавателя.", nil)
+			return
+		}
+		d.Step, d.Field = "name", strconv.FormatInt(c.UserID, 10)
+		d.Note = strings.TrimSpace(c.FirstName + " " + c.LastName)
+		var kb Keyboard
+		if d.Note != "" {
+			kb = Keyboard{{{"Как в контакте: " + truncate(d.Note, 40), "madd:ok"}}}
+		}
+		b.send(ctx, RoleStudent, "Как подписать преподавателя? Нажми кнопку или напиши имя одним сообщением.", kb)
+	case "name":
+		b.finishMentorAdd(ctx, uid, d, strings.TrimSpace(m.Text))
+	}
+}
+
+func (b *Bot) finishMentorAdd(ctx context.Context, uid int64, d *Dialog, name string) {
+	delete(b.st.Dialogs, uid)
+	id, _ := strconv.ParseInt(d.Field, 10, 64)
+	if id == 0 || b.st.MentorID != 0 || name == "" {
+		return
+	}
+	b.st.MentorID, b.st.MentorName, b.st.MentorStarted, b.st.MentorBlocked = id, oneLine(name), false, false
+	link := "ссылку на бота."
+	if u := b.botUsername(ctx); u != "" {
+		link = "ссылку на бота:\nhttps://t.me/" + u + "\n\nПусть"
+	} else {
+		link += " Пусть"
+	}
+	b.send(ctx, RoleStudent, fmt.Sprintf("✅ %s добавлен(а) с ролью «Преподаватель».\n\nОтправь преподавателю %s "+
+		"откроет бота и нажмёт «Старт». Бот сразу пришлёт ему памятку и запрос на утверждение программы, а тебе — "+
+		"что подключение завершено.\n\nКроме вас двоих, бот никому не отвечает.", b.st.MentorName, link), nil)
+}
+
+func (b *Bot) botUsername(ctx context.Context) string {
+	if b.botName == "" {
+		b.botName = b.tg.Username(ctx)
+	}
+	return b.botName
+}
+
+// usersText — перечень участников бота с ролями (/users).
+func (b *Bot) usersText() string {
+	out := []string{"Участники бота:", "• Денис — владелец бота, ученик (управление ботом)"}
+	if b.st.MentorID == 0 {
+		out = append(out, "• преподаватель не добавлен — /mentor_add")
+	} else {
+		state := "подключён"
+		switch {
+		case !b.st.MentorStarted:
+			state = "добавлен, ещё не нажал «Старт»"
+		case b.st.MentorBlocked:
+			state = "заблокировал бота — сообщения не доходят"
+		}
+		out = append(out, fmt.Sprintf("• %s — Преподаватель (%s)", b.st.MentorName, state))
+	}
+	out = append(out, "", "Остальным бот не отвечает.")
+	return strings.Join(out, "\n")
 }
 
 // mondayArg — «ДД.ММ» или «ДД.ММ.ГГГГ» → ближайший такой понедельник, не раньше сегодняшнего дня.

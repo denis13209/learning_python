@@ -53,7 +53,6 @@ const (
 	notifyDelay    = time.Minute      // уведомление второму — об итоговом решении
 	writeInterval  = 30 * time.Second // не чаще одной записи файла в репозиторий за интервал
 	rateLimit      = 30               // действий пользователя в минуту, остальное игнорируется
-	maxStrangers   = 20               // сколько запросов доступа помнить
 )
 
 var msk = mustLoc("Europe/Moscow")
@@ -74,6 +73,8 @@ type Bot struct {
 	st   *State
 	now  func() time.Time
 	hits map[int64][]time.Time
+	// botName — имя бота в Telegram для ссылки t.me/…; узнаётся при первой надобности.
+	botName string
 }
 
 func NewBot(cfg Config, st *State) *Bot {
@@ -120,12 +121,20 @@ func (b *Bot) roleOf(id int64) string {
 	return ""
 }
 
+// chatOf — куда писать участнику. Преподавателю — только после того, как он сам нажал «Старт»:
+// Telegram не даёт боту писать первым.
 func (b *Bot) chatOf(role string) int64 {
 	if role == RoleStudent {
 		return b.cfg.AdminID
 	}
+	if !b.st.MentorStarted {
+		return 0
+	}
 	return b.st.MentorID
 }
+
+// mentorReady — преподаватель добавлен Денисом и нажал «Старт».
+func (b *Bot) mentorReady() bool { return b.st.MentorID != 0 && b.st.MentorStarted }
 
 func other(role string) string {
 	if role == RoleStudent {
@@ -296,13 +305,13 @@ func (b *Bot) catchUp(ctx context.Context, now time.Time) {
 		l.MissedNoted = true
 		b.send(ctx, RoleStudent, fmt.Sprintf("⚠️ Бот не работал в понедельник %s (сервер был недоступен) — "+
 			"вопроса о посещении и анкеты не было. Проверь сервер: systemctl status lessonbot.", dmy(date)), nil)
-		if b.st.MentorID != 0 && l.Record == RecNone {
+		if b.mentorReady() && l.Record == RecNone {
 			if b.send(ctx, RoleMentor, fmt.Sprintf("Бот не работал в понедельник %s. Занятие состоялось?", dmy(date)),
 				Keyboard{{{"Было — заполнить анкету", "form:" + date + ":start"}}, {{"Занятия не было", "miss:" + date + ":no"}}}) > 0 {
 				l.FormAsked, l.FormAskedAt = true, now
 			}
 		}
-	case l.Asked() && !l.FormAsked && !l.NotHappened() && l.Record == RecNone && b.st.MentorID != 0:
+	case l.Asked() && !l.FormAsked && !l.NotHappened() && l.Record == RecNone && b.mentorReady():
 		// Бот не работал в 18:55: анкета уходит с опозданием.
 		if b.send(ctx, RoleMentor, fmt.Sprintf("Бот был недоступен в 18:55, поэтому анкета приходит с опозданием. "+
 			"Заполните анкету о занятии %s: 6 коротких шагов, около 3 минут.", dmy(date)),
@@ -311,7 +320,7 @@ func (b *Bot) catchUp(ctx context.Context, now time.Time) {
 		}
 	}
 	// Критическое напоминание — в 10:00 следующего дня после того, как анкета была запрошена.
-	if !l.FormAsked || l.Record != RecNone || l.NotHappened() || l.MissingNoted || b.st.MentorID == 0 {
+	if !l.FormAsked || l.Record != RecNone || l.NotHappened() || l.MissingNoted || !b.mentorReady() {
 		return
 	}
 	asked := l.FormAskedAt
@@ -365,7 +374,7 @@ func (b *Bot) mondayActions(ctx context.Context, l *Lesson, now time.Time, min i
 	}
 	if min >= changeLimit && !l.DeadlineDone {
 		l.DeadlineDone = true
-		if b.st.MentorID == 0 {
+		if !b.mentorReady() {
 			b.send(ctx, RoleStudent, "Преподаватель ещё не подключён к боту — отметки о его посещении нет.", nil)
 		}
 		b.writeAttendance()
@@ -373,11 +382,11 @@ func (b *Bot) mondayActions(ctx context.Context, l *Lesson, now time.Time, min i
 	if min >= lockAt && !l.Locked {
 		b.lockAttendance(ctx, l)
 	}
-	if b.st.MentorID != 0 && !l.ApprovalAsked && b.st.Approval.Status == "" {
+	if b.mentorReady() && !l.ApprovalAsked && b.st.Approval.Status == "" {
 		l.ApprovalAsked = true
 		b.askApproval(ctx)
 	}
-	if min >= formAt && !l.FormAsked && !l.Cancelled() && b.st.MentorID != 0 && l.Record != RecSubmitted {
+	if min >= formAt && !l.FormAsked && !l.Cancelled() && b.mentorReady() && l.Record != RecSubmitted {
 		if b.send(ctx, RoleMentor, fmt.Sprintf("Занятие %s закончилось? Заполните анкету: 6 коротких шагов, около 3 минут. "+
 			"Ответы сразу попадут в репозиторий, Денису и ИИ-преподавателю.", dmy(l.Date)),
 			Keyboard{{{"📝 Заполнить анкету", "form:" + l.Date + ":start"}}}) != 0 {
@@ -456,7 +465,7 @@ func (b *Bot) ask(ctx context.Context, l *Lesson, role string, now time.Time) {
 	} else if minutes(now) >= askFirst+30 {
 		text += "\n(Бот был недоступен утром, поэтому вопрос приходит с опозданием.)"
 	}
-	if role == RoleStudent && b.st.MentorID == 0 {
+	if role == RoleStudent && !b.mentorReady() {
 		text += "\n(Преподаватель ещё не подключён к боту.)"
 	}
 	id := b.send(ctx, role, text, attendanceKeyboard(l.Date, m, minutes(now)))
@@ -507,8 +516,7 @@ func (b *Bot) Handle(ctx context.Context, u Update) {
 		cb := u.Callback
 		role := b.roleOf(cb.From.ID)
 		if role == "" {
-			b.handleAccessCallback(ctx, cb)
-			return
+			return // посторонние: ни ответа, ни реакции
 		}
 		if !b.allow(cb.From.ID) {
 			b.answer(ctx, cb, "Слишком много нажатий. Подождите минуту.")
@@ -520,10 +528,13 @@ func (b *Bot) Handle(ctx context.Context, u Update) {
 		m := u.Message
 		role := b.roleOf(m.From.ID)
 		if role == "" {
-			b.handleStranger(ctx, m)
-			return
+			return // бот отвечает только тем, кого добавил Денис; остальным — ничего
 		}
 		if !b.allow(m.From.ID) {
+			return
+		}
+		if role == RoleMentor && !b.st.MentorStarted {
+			b.mentorStarted(ctx)
 			return
 		}
 		b.handleText(ctx, role, m)
@@ -562,30 +573,15 @@ func (b *Bot) allow(id int64) bool {
 	return true
 }
 
-func (b *Bot) handleStranger(ctx context.Context, m *tgMessage) {
-	if b.st.MentorID != 0 || b.st.AccessAsked[m.From.ID] || len(b.st.AccessAsked) >= maxStrangers ||
-		!strings.HasPrefix(m.Text, "/start") {
-		return // посторонние игнорируются молча
+// mentorStarted — добавленный преподаватель впервые написал боту (нажал «Старт»).
+func (b *Bot) mentorStarted(ctx context.Context) {
+	b.st.MentorStarted = true
+	b.send(ctx, RoleMentor, helpText(RoleMentor), nil)
+	if b.st.Approval.Status == "" {
+		b.askApproval(ctx)
 	}
-	b.st.AccessAsked[m.From.ID] = true
-	name := strings.TrimSpace(m.From.FirstName)
-	if m.From.Username != "" {
-		name += " @" + m.From.Username
-	}
-	id := strconv.FormatInt(m.From.ID, 10)
-	b.send(ctx, RoleStudent, fmt.Sprintf("Запрос доступа к боту: %s (id %s). Какую роль дать?", name, id),
-		Keyboard{
-			{{"👨‍🏫 Преподаватель", "acc:" + id + ":mentor"}},
-			// {{"👀 Наблюдатель", "acc:" + id + ":observer"}}, // заготовка роли «наблюдатель», пока выключена
-			{{"Отклонить", "acc:" + id + ":no"}},
-		})
-	if _, err := b.tg.Send(ctx, m.Chat.ID, "Запрос отправлен владельцу бота. Дождитесь подтверждения.", nil); err != nil {
-		log.Printf("stranger reply: %v", err)
-	}
-}
-
-func (b *Bot) handleAccessCallback(ctx context.Context, cb *tgCallback) {
-	_ = b.tg.Answer(ctx, cb.ID, "Нет доступа")
+	b.send(ctx, RoleStudent, fmt.Sprintf("%s нажал «Старт» — подключение преподавателя завершено. "+
+		"Дальше уведомления приходят вам обоим по расписанию.", b.st.MentorName), nil)
 }
 
 var reDue = regexp.MustCompile(`^(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?$`)
@@ -620,7 +616,7 @@ func (b *Bot) handleText(ctx context.Context, role string, m *tgMessage) {
 		}
 		return
 	}
-	if text == "" {
+	if text == "" && !(d.Kind == "mentor_add" && m.Contact != nil) {
 		b.send(ctx, role, "Пришлите ответ текстом — фото, файлы и стикеры бот не сохраняет.", nil)
 		return
 	}
@@ -641,19 +637,8 @@ func (b *Bot) handleText(ctx context.Context, role string, m *tgMessage) {
 		b.applyReview(ctx, m.From.ID, d, text)
 	case "approval_edit":
 		b.applyApprovalEdit(ctx, m.From.ID, text)
-	case "name":
-		delete(b.st.Dialogs, m.From.ID)
-		id, _ := strconv.ParseInt(d.Step, 10, 64)
-		if role != RoleStudent || id == 0 || b.st.MentorID != 0 {
-			return
-		}
-		b.st.MentorID, b.st.MentorName = id, oneLine(text)
-		b.send(ctx, RoleStudent, fmt.Sprintf("Готово: %s — преподаватель. Все уведомления по расписанию приходят вам обоим автоматически.",
-			b.st.MentorName), nil)
-		b.send(ctx, RoleMentor, "Доступ подтверждён: вы добавлены как преподаватель.\n\n"+helpText(RoleMentor), nil)
-		if b.st.Approval.Status == "" {
-			b.askApproval(ctx)
-		}
+	case "mentor_add":
+		b.mentorAddInput(ctx, m.From.ID, d, m)
 	}
 }
 
@@ -687,6 +672,8 @@ func helpText(role string) string {
 		"/skip ДД.ММ причина — занятие в этот понедельник не планируется (отпуск, праздник)\n" +
 		"/unskip ДД.ММ — вернуть занятие\n" +
 		"/first_lesson ДД.ММ.ГГГГ — дата первого занятия: до неё бот по понедельникам молчит\n" +
+		"/users — участники бота и их роли\n" +
+		"/mentor_add — добавить преподавателя (контактом или /mentor_add ID Имя); кроме добавленных, бот никому не отвечает\n" +
 		"/mentor_remove — отключить преподавателя"
 }
 
@@ -706,14 +693,17 @@ func (b *Bot) statusText() string {
 	} else {
 		out = append(out, "Ближайшее занятие — в понедельник в 18:00 МСК. Вопрос о посещении придёт в 10:00.")
 	}
-	mentor := "не подключён"
+	mentor := "не добавлен"
 	if b.st.MentorID != 0 {
-		mentor = b.st.MentorName
+		mentor = b.st.MentorName + " — Преподаватель"
+		if !b.st.MentorStarted {
+			mentor += " (ещё не нажал «Старт»)"
+		}
 		if b.st.MentorBlocked {
 			mentor += " (заблокировал бота!)"
 		}
 	}
-	out = append(out, "Подключён преподаватель: "+mentor, "Программа: "+b.approvalLine(), "Первое занятие: "+dmy(b.firstLesson()))
+	out = append(out, "Преподаватель: "+mentor, "Программа: "+b.approvalLine(), "Первое занятие: "+dmy(b.firstLesson()))
 	if n := len(b.st.Outbox); n > 0 {
 		out = append(out, fmt.Sprintf("Ждут записи в репозиторий: %d", n))
 	}
@@ -732,16 +722,10 @@ func (b *Bot) handleCallback(ctx context.Context, role string, cb *tgCallback) {
 	uid := cb.From.ID
 	stale := func() { b.edit(ctx, cb, "Эта кнопка устарела.", nil) }
 	switch parts[0] {
-	case "acc":
-		if role != RoleStudent || len(parts) != 3 {
-			return
-		}
-		id, _ := strconv.ParseInt(parts[1], 10, 64)
-		if id != 0 && id != b.cfg.AdminID && parts[2] == "mentor" && b.st.MentorID == 0 && b.st.AccessAsked[id] {
-			b.st.Dialogs[uid] = &Dialog{Kind: "name", Step: parts[1], Field: RoleMentor}
-			b.edit(ctx, cb, "Роль: преподаватель. Как подписать участника? Напишите имя одним сообщением, например «Иван Петров».", nil)
-		} else {
-			b.edit(ctx, cb, "Запрос отклонён.", nil)
+	case "madd":
+		if d := b.st.Dialogs[uid]; role == RoleStudent && d != nil && d.Kind == "mentor_add" && d.Step == "name" && len(parts) == 2 && parts[1] == "ok" && d.Note != "" {
+			b.edit(ctx, cb, "Подпись: "+d.Note, nil)
+			b.finishMentorAdd(ctx, uid, d, d.Note)
 		}
 	case "att":
 		if len(parts) == 3 && validDate(parts[1]) && (parts[2] == AnsYes || parts[2] == AnsNo) {
@@ -963,7 +947,7 @@ func (b *Bot) setReason(ctx context.Context, role, date, reason string) {
 
 // offerHW — занятие отменено: один раз предложить наставнику выдать ДЗ без занятия.
 func (b *Bot) offerHW(ctx context.Context, l *Lesson) {
-	if l.HWOffered || b.st.MentorID == 0 || l.Record == RecSubmitted || l.Record == RecHWOnly {
+	if l.HWOffered || !b.mentorReady() || l.Record == RecSubmitted || l.Record == RecHWOnly {
 		return
 	}
 	l.HWOffered = true

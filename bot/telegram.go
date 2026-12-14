@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"strconv"
@@ -32,7 +33,15 @@ type Keyboard [][]Button
 type tgUser struct {
 	ID        int64  `json:"id"`
 	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name"`
 	Username  string `json:"username"`
+}
+
+// tgContact — контакт, который Денис отправил боту (скрепка → Контакт). user_id есть, если у контакта есть Telegram.
+type tgContact struct {
+	UserID    int64  `json:"user_id"`
+	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name"`
 }
 
 type tgChat struct {
@@ -41,11 +50,12 @@ type tgChat struct {
 }
 
 type tgMessage struct {
-	MessageID int64   `json:"message_id"`
-	From      *tgUser `json:"from"`
-	Chat      tgChat  `json:"chat"`
-	Date      int64   `json:"date"` // время отправки по часам Telegram (Unix)
-	Text      string  `json:"text"`
+	MessageID int64      `json:"message_id"`
+	From      *tgUser    `json:"from"`
+	Chat      tgChat     `json:"chat"`
+	Date      int64      `json:"date"` // время отправки по часам Telegram (Unix)
+	Text      string     `json:"text"`
+	Contact   *tgContact `json:"contact"`
 }
 
 type tgCallback struct {
@@ -170,6 +180,16 @@ func (t *Telegram) Edit(ctx context.Context, chat, msg int64, text string, kb Ke
 	p := map[string]any{"chat_id": chat, "message_id": msg, "text": text, "disable_web_page_preview": true,
 		"reply_markup": markup(kb)}
 	return t.call(ctx, "editMessageText", p, nil)
+}
+
+// Username — имя бота (для ссылки t.me/имя), ошибка — пустая строка.
+func (t *Telegram) Username(ctx context.Context) string {
+	var me tgUser
+	if err := t.call(ctx, "getMe", map[string]any{}, &me); err != nil {
+		log.Printf("getMe: %v", err)
+		return ""
+	}
+	return me.Username
 }
 
 func (t *Telegram) Answer(ctx context.Context, callbackID, text string) error {
