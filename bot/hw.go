@@ -264,6 +264,7 @@ func (b *Bot) sendBrief(ctx context.Context, l *Lesson) {
 		}
 	}
 	l.BriefSent, l.BriefRetryAt = true, time.Time{}
+	b.sendRecordButtons(ctx, l.Date)
 	if b.st.Copies {
 		for _, part := range parts {
 			b.sendHTML(ctx, b.cfg.AdminID, part, nil)

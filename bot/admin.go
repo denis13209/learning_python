@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -101,17 +102,36 @@ func (b *Bot) startMentorAdd(ctx context.Context, arg string) {
 		return
 	}
 	b.st.Dialogs[b.cfg.AdminID] = &Dialog{Kind: "mentor_add", Step: "contact"}
-	b.send(ctx, RoleStudent, "Добавление преподавателя. Отправь его контакт: скрепка 📎 → «Контакт» → выбери преподавателя. "+
-		"Контакт должен быть с аккаунтом Telegram.\n\nНет в контактах — отправь /mentor_add ID Имя "+
-		"(свой ID преподаватель узнает у @userinfobot).", nil)
+	// Кнопка под полем ввода открывает стандартный выбор Telegram: твои чаты и контакты, поиск по имени.
+	pick := map[string]any{
+		"keyboard": [][]map[string]any{{{"text": "👤 Выбрать преподавателя", "request_users": map[string]any{
+			"request_id": 1, "user_is_bot": false, "max_quantity": 1, "request_name": true, "request_username": true}}}},
+		"resize_keyboard": true, "one_time_keyboard": true}
+	if _, err := b.tg.SendReply(ctx, b.cfg.AdminID, "Добавление преподавателя. Нажми кнопку «👤 Выбрать преподавателя» внизу "+
+		"и выбери его из своих чатов и контактов Telegram — как при пересылке сообщения.\n\n"+
+		"Другие способы: отправить его контакт (скрепка 📎 → «Контакт») или /mentor_add ID Имя.", pick); err != nil {
+		log.Printf("mentor pick: %v", err)
+	}
 }
 
 func (b *Bot) mentorAddInput(ctx context.Context, uid int64, d *Dialog, m *tgMessage) {
 	switch d.Step {
 	case "contact":
 		c := m.Contact
+		if s := m.UsersShared; s != nil && len(s.Users) > 0 {
+			u := s.Users[0]
+			c = &tgContact{UserID: u.ID, FirstName: u.FirstName, LastName: u.LastName}
+			name := strings.TrimSpace(u.FirstName + " " + u.LastName)
+			if u.Username != "" {
+				name += " @" + u.Username
+			}
+			if _, err := b.tg.SendReply(ctx, b.cfg.AdminID, "Выбран: "+strings.TrimSpace(name),
+				map[string]any{"remove_keyboard": true}); err != nil {
+				log.Printf("mentor pick: %v", err)
+			}
+		}
 		if c == nil {
-			b.send(ctx, RoleStudent, "Нужен контакт: скрепка 📎 → «Контакт». Отменить — /mentor_remove.", nil)
+			b.send(ctx, RoleStudent, "Выбери преподавателя кнопкой «👤 Выбрать преподавателя» внизу или отправь его контакт.", nil)
 			return
 		}
 		if c.UserID == 0 {

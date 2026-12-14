@@ -649,6 +649,18 @@ func TestServerClockDrift(t *testing.T) {
 
 // ================================================================ ввод преподавателя
 
+func TestCommandTextNotSavedAsAnswer(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "18:55")
+	r.click(mentor, "form:2027-02-01:start")
+	r.click(mentor, "f:t:0")
+	r.say(mentor, "/users")
+	contains(t, last(r, mentor).Text, "Это похоже на команду")
+	if d := r.b.st.Dialogs[mentor]; d.Step != "done" || d.Draft.Done != "" {
+		t.Fatal("команда не записывается в анкету")
+	}
+}
+
 func TestStickerOrPhotoInsideForm(t *testing.T) {
 	r := newRig(t)
 	r.at(1, "18:55")
@@ -888,7 +900,7 @@ func (l *lockedBuf) String() string {
 
 var chaosTexts = []string{"", "ок", "разобрали срезы\nи списки", "07.02", "31.02", "15.03", "/status", "/copies on",
 	"/lesson", "/help", "/skip 08.02 тест", "## ДЗ", "| a | b |", "<b>жирный</b>", "**звёзды", "😀", strings.Repeat("я", 3600),
-	"Иван Петров", "заболел", "/mentor_remove", "/journal_ok", "/start", "/users", "/mentor_add", "/mentor_add 222 Иван"}
+	"Иван Петров", "заболел", "/mentor_remove", "/journal_ok", "/start", "/users", "/mentor_add", "/mentor_add 222 Иван", "/forms"}
 
 func chaosYear(t *testing.T, seed int64, buf *lockedBuf) {
 	rng := rand.New(rand.NewSource(seed))
@@ -1011,7 +1023,8 @@ func chaosYear(t *testing.T, seed int64, buf *lockedBuf) {
 		}
 	}
 	for _, m := range r.tg.to(mentor) {
-		if strings.HasPrefix(m.Text, "Проверьте") || strings.HasPrefix(m.Text, "Записано") {
+		if strings.HasPrefix(m.Text, "Проверьте") || strings.HasPrefix(m.Text, "Записано") ||
+			strings.HasPrefix(m.Text, "Анкета о занятии") || strings.HasPrefix(m.Text, "ДЗ без занятия") {
 			continue // эхо текста, который преподаватель написал сам
 		}
 		for _, admin := range []string{"/copies", "/skip", "/mentor_remove", "/mentor_add", "/users", "/first_lesson", "/journal_ok"} {
@@ -1157,5 +1170,179 @@ func TestLockAppliedAfterOutageOver1830(t *testing.T) {
 	}
 	if n, btn := editsWith(r, denis, "зафиксирована в 18:30"); n != 1 || btn != 0 {
 		t.Fatalf("кнопки убраны: %d %d", n, btn)
+	}
+}
+
+// ================================================================ сроки правок анкеты и просмотр анкет
+
+func submitForm(r *rig, date string) {
+	r.click(mentor, "form:"+date+":start")
+	r.click(mentor, "f:t:0")
+	r.say(mentor, "прошли тему")
+	r.click(mentor, "f:p:nodiff")
+	r.click(mentor, "f:p:ai")
+	r.click(mentor, "f:p:g1")
+	r.click(mentor, "f:nohw")
+	r.click(mentor, "f:send")
+}
+
+func timelineText(r *rig) string {
+	r.tg.mu.Lock()
+	defer r.tg.mu.Unlock()
+	var b strings.Builder
+	for _, e := range r.tg.timeline {
+		b.WriteString(e.Text + "\n")
+	}
+	return b.String()
+}
+
+func timelineCount(r *rig, chat int64, kind string) int {
+	r.tg.mu.Lock()
+	defer r.tg.mu.Unlock()
+	n := 0
+	for _, e := range r.tg.timeline {
+		if e.Chat == chat && e.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+func TestFormEditWindows(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "18:55")
+	submitForm(r, "2027-02-01")
+	contains(t, timelineText(r), "Дополнить — до 08.02.2027 18:00, отозвать — до 02.02.2027 18:55")
+	r.at(1, "19:30")
+	r.click(mentor, "res:2027-02-01:add")
+	contains(t, last(r, mentor).Text, "Что дополнить?")
+	r.at(1, "23:00") // ночью — нельзя
+	r.click(mentor, "res:2027-02-01:revoke")
+	contains(t, last(r, mentor).Text, "Отозвать запись можно с 10:00 до 22:00 МСК, до 02.02.2027 18:55")
+	r.at(2, "19:00") // сутки прошли — отозвать нельзя, дополнить можно
+	r.click(mentor, "res:2027-02-01:revoke_yes")
+	contains(t, last(r, mentor).Text, "Срок правок истёк 02.02.2027 18:55")
+	if r.lesson().Record != RecSubmitted {
+		t.Fatal("после суток отзыв не срабатывает")
+	}
+	r.click(mentor, "res:2027-02-01:add_note")
+	r.say(mentor, "на следующем занятии — Git")
+	contains(t, last(r, mentor).Text, "Дополнено в том же файле")
+	contains(t, last(r, mentor).Text, "Отозвать уже нельзя")
+	// Следующее занятие началось — запись окончательная, кнопки исчезают.
+	r.at(8, "18:00")
+	if !r.lesson().Closed {
+		t.Fatal("с началом следующего занятия запись закрыта")
+	}
+	if n := timelineCount(r, mentor, "markup_removed"); n != len(r.lesson().ResultMsgIDs) || n < 2 {
+		t.Fatalf("кнопки убраны со всех сообщений записи: %d из %d", n, len(r.lesson().ResultMsgIDs))
+	}
+	r.at(8, "19:00")
+	r.click(mentor, "res:2027-02-01:add")
+	r.click(mentor, "res:2027-02-01:add_done")
+	contains(t, last(r, mentor).Text, "запись о занятии 01.02.2027 окончательная")
+	if r.b.st.Dialogs[mentor] != nil {
+		t.Fatal("после срока дополнение не начинается")
+	}
+}
+
+func TestAdditionStartedBeforeDeadlineRejectedAfter(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "18:55")
+	submitForm(r, "2027-02-01")
+	r.at(8, "17:50")
+	r.click(mentor, "res:2027-02-01:add_note")
+	r.at(8, "18:01") // пока писал — началось следующее занятие
+	r.say(mentor, "поздняя мысль")
+	contains(t, allText(r), "начатое дополнение не сохранено")
+	if len(r.lesson().Form.Additions) != 0 {
+		t.Fatal("после срока ничего не дописывается")
+	}
+}
+
+func TestLateFormHasEightDays(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "10:00")
+	r.click(denis, "att:2027-02-01:yes")
+	r.click(mentor, "att:2027-02-01:yes")
+	r.at(9, "12:00") // анкету за 01.02 заполнили после следующего занятия
+	submitForm(r, "2027-02-01")
+	add, _ := editDeadlines(r.lesson())
+	if add.Format("02.01.2006 15:04") != "17.02.2027 12:00" {
+		t.Fatalf("поздняя анкета — 8 дней на правки: %s", add)
+	}
+}
+
+func TestViewPastForms(t *testing.T) {
+	r := newRig(t)
+	for d := 1; d <= 71; d += 7 { // 11 занятий
+		date := time.Date(2027, 2, d, 0, 0, 0, 0, msk)
+		r.now = time.Date(date.Year(), date.Month(), date.Day(), 18, 55, 0, 0, msk)
+		r.b.Tick(context.Background())
+		submitForm(r, date.Format("2006-01-02"))
+	}
+	r.say(mentor, "/forms")
+	m := last(r, mentor)
+	contains(t, m.Text, "Анкеты о занятиях (11)")
+	if len(m.KB) != formsPage+1 || !strings.HasPrefix(m.KB[0][0].Text, "📄 12.04.2027 · ") {
+		t.Fatalf("8 анкет на странице, новые сверху, и «Раньше»: %+v", m.KB[0])
+	}
+	r.click(mentor, m.KB[formsPage][0].Data) // «Раньше»
+	r.click(mentor, "fv:2027-02-01")
+	got := last(r, mentor)
+	contains(t, got.Text, "Анкета о занятии 01.02.2027 · отправлена 01.02.2027 18:55")
+	contains(t, got.Text, "Запись окончательная")
+	if got.KB != nil {
+		t.Fatal("закрытая запись — без кнопок")
+	}
+	r.click(mentor, "fv:2027-04-12")
+	if last(r, mentor).KB == nil {
+		t.Fatal("свежая запись — с кнопками правок")
+	}
+	// Денис видит анкеты, но не правит.
+	r.say(denis, "/forms")
+	r.click(denis, "fv:2027-04-12")
+	if last(r, denis).KB != nil {
+		t.Fatal("у Дениса анкеты только для чтения")
+	}
+	r.click(denis, "res:2027-04-12:add")
+	r.click(denis, "res:2027-04-12:revoke_yes")
+	if r.b.st.Lessons["2027-04-12"].Record != RecSubmitted || r.b.st.Dialogs[denis] != nil {
+		t.Fatal("Денис не может менять анкеты")
+	}
+	r.click(mentor, "fv:../../x")
+	r.click(mentor, "fl:-5")
+	r.click(mentor, "fl:abc")
+}
+
+func TestBriefComesWithPastFormButtons(t *testing.T) {
+	r := newRig(t)
+	r.at(1, "18:55")
+	submitForm(r, "2027-02-01")
+	r.gh.files["mentor/briefs/2027-02-08.md"] = "# Сводка"
+	r.at(8, "10:00")
+	r.click(mentor, "att:2027-02-08:yes")
+	m := last(r, mentor)
+	contains(t, m.Text, "Ваши записи о прошлых занятиях")
+	if m.KB[0][0].Text != "📄 Ваша анкета от 01.02.2027" || m.KB[1][0].Data != "fl:0" {
+		t.Fatal(m.KB)
+	}
+}
+
+func TestMentorPickedFromTelegramChats(t *testing.T) {
+	r := newRig(t)
+	r.b.st.MentorID, r.b.st.MentorStarted = 0, false
+	r.say(denis, "/mentor_add")
+	r.tg.mu.Lock()
+	e := r.tg.timeline[len(r.tg.timeline)-1]
+	r.tg.mu.Unlock()
+	if len(e.Reply) != 1 || e.Reply[0] != "👤 Выбрать преподавателя" {
+		t.Fatalf("кнопка выбора из чатов Telegram: %+v", e)
+	}
+	r.shareUser(denis, mentor, "Иван", "Петров", "ivan_aqa")
+	contains(t, allText(r), "Выбран: Иван Петров @ivan_aqa")
+	r.click(denis, "madd:ok")
+	if r.b.st.MentorID != mentor || r.b.st.MentorName != "Иван Петров" {
+		t.Fatal("преподаватель выбран из списка чатов")
 	}
 }

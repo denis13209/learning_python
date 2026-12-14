@@ -109,6 +109,10 @@ type Lesson struct {
 	Record        string    `json:"record"`
 	Form          Form      `json:"form"`
 	ResultMsgID   int64     `json:"result_msg_id,omitempty"`
+	// ResultMsgIDs — сообщения с кнопками «Дополнить / Отозвать»: когда срок правок истекает, кнопки убираются.
+	ResultMsgIDs []int64 `json:"result_msg_ids,omitempty"`
+	// Closed — срок правок истёк: запись окончательная, кнопки убраны.
+	Closed bool `json:"closed,omitempty"`
 }
 
 func (l *Lesson) Mark(role string) *Mark {

@@ -54,6 +54,7 @@ type event struct {
 	Text    string     `json:"text"`
 	HTML    bool       `json:"html,omitempty"`
 	Buttons [][]Button `json:"buttons,omitempty"`
+	Reply   []string   `json:"reply,omitempty"` // кнопки под полем ввода
 }
 
 func (f *fakeTG) record(e event) {
@@ -84,7 +85,11 @@ func (f *fakeTG) handler(w http.ResponseWriter, r *http.Request) {
 		Text   string `json:"text"`
 		Parse  string `json:"parse_mode"`
 		Markup struct {
-			KB [][]Button `json:"inline_keyboard"`
+			KB    [][]Button `json:"inline_keyboard"`
+			Reply [][]struct {
+				Text string `json:"text"`
+			} `json:"keyboard"`
+			Remove bool `json:"remove_keyboard"`
 		} `json:"reply_markup"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&p)
@@ -119,11 +124,20 @@ func (f *fakeTG) handler(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/getMe"):
 		fmt.Fprint(w, `{"ok":true,"result":{"id":1,"first_name":"Занятия","username":"lessons_denis_bot"}}`)
+	case strings.HasSuffix(r.URL.Path, "/editMessageReplyMarkup"):
+		f.timeline = append(f.timeline, event{Chat: p.Chat, Kind: "markup_removed"})
+		fmt.Fprint(w, `{"ok":true,"result":true}`)
 	case strings.HasSuffix(r.URL.Path, "/editMessageText"):
 		f.timeline = append(f.timeline, event{Chat: p.Chat, Kind: "edit", Text: p.Text, Buttons: p.Markup.KB})
 		fmt.Fprint(w, `{"ok":true,"result":true}`)
 	case strings.HasSuffix(r.URL.Path, "/sendMessage"):
-		f.timeline = append(f.timeline, event{Chat: p.Chat, Kind: "bot", Text: p.Text, HTML: p.Parse == "HTML", Buttons: p.Markup.KB})
+		var reply []string
+		for _, row := range p.Markup.Reply {
+			for _, k := range row {
+				reply = append(reply, k.Text)
+			}
+		}
+		f.timeline = append(f.timeline, event{Chat: p.Chat, Kind: "bot", Text: p.Text, HTML: p.Parse == "HTML", Buttons: p.Markup.KB, Reply: reply})
 		f.next++
 		f.msgs = append(f.msgs, sent{p.Chat, p.Text, p.Markup.KB})
 		if f.byChat == nil {
@@ -688,10 +702,20 @@ func (r *rig) sendContact(from, userID int64, first, lastName string) {
 	r.b.Handle(context.Background(), Update{UpdateID: r.upd, Message: m})
 }
 
+// shareUser — Денис выбрал человека кнопкой «Выбрать преподавателя» (список чатов и контактов Telegram).
+func (r *rig) shareUser(from, userID int64, first, lastName, username string) {
+	r.tg.record(event{Chat: from, Kind: "user_text", Text: "👤 выбран в Telegram: " + strings.TrimSpace(first+" "+lastName)})
+	r.upd++
+	m := &tgMessage{From: &tgUser{ID: from}, UsersShared: &tgUsersShared{RequestID: 1,
+		Users: []tgUser{{ID: userID, FirstName: first, LastName: lastName, Username: username}}}}
+	m.Chat = tgChat{ID: from, Type: "private"}
+	r.b.Handle(context.Background(), Update{UpdateID: r.upd, Message: m})
+}
+
 // addMentor — Денис добавляет преподавателя контактом, преподаватель нажимает «Старт».
 func addMentor(r *rig) {
 	r.say(denis, "/mentor_add")
-	r.sendContact(denis, mentor, "Иван", "Петров")
+	r.shareUser(denis, mentor, "Иван", "Петров", "ivan_aqa")
 	r.click(denis, "madd:ok")
 	r.say(mentor, "/start")
 }
@@ -709,9 +733,9 @@ func TestOnlyAddedUsersCanUseBot(t *testing.T) {
 	}
 	// Денис добавляет преподавателя заранее.
 	r.say(denis, "/mentor_add")
-	contains(t, last(r, denis).Text, "Отправь его контакт")
-	r.say(denis, "Иван") // не контакт
-	contains(t, last(r, denis).Text, "Нужен контакт")
+	contains(t, last(r, denis).Text, "Выбрать преподавателя")
+	r.say(denis, "Иван") // не выбор и не контакт
+	contains(t, last(r, denis).Text, "Выбери преподавателя кнопкой")
 	r.sendContact(denis, 0, "Без", "Телеграма")
 	contains(t, last(r, denis).Text, "не виден аккаунт Telegram")
 	r.sendContact(denis, mentor, "Иван", "Петров")
@@ -857,7 +881,7 @@ func TestAllButtonsWithinTelegramLimits(t *testing.T) {
 			t.Errorf("кнопка %s", k)
 		}
 	}
-	for _, kb := range []Keyboard{resultKeyboard("2027-02-01"), attendanceKeyboard("2027-02-01", &Mark{}, 600),
+	for _, kb := range []Keyboard{Keyboard{{{"➕ Дополнить", "res:2027-02-01:add"}, {"↩️ Отозвать", "res:2027-02-01:revoke"}}}, attendanceKeyboard("2027-02-01", &Mark{}, 600),
 		attendanceKeyboard("2027-02-01", &Mark{Answer: AnsYes}, 1000)} {
 		for _, row := range kb {
 			for _, b := range row {
