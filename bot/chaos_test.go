@@ -1356,3 +1356,24 @@ func TestMentorPickedFromTelegramChats(t *testing.T) {
 		t.Fatal("преподаватель выбран из списка чатов")
 	}
 }
+
+// Сервер в Хельсинки, ноутбук в другом поясе — расписание всё равно по Москве. Часы сервера отдают время
+// в своём поясе; бот переводит его в МСК.
+func TestScheduleIsMoscowWhateverServerZone(t *testing.T) {
+	for _, zone := range []*time.Location{time.UTC, time.FixedZone("Helsinki", 2*3600), time.FixedZone("Vladivostok", 10*3600),
+		time.FixedZone("NewYork", -5*3600)} {
+		r := newRig(t)
+		r.now = time.Date(2027, 2, 1, 6, 59, 0, 0, time.UTC).In(zone) // 09:59 МСК
+		r.b.Tick(context.Background())
+		if len(r.tg.msgs) != 0 {
+			t.Fatalf("%s: в 09:59 МСК сообщений нет", zone)
+		}
+		r.now = time.Date(2027, 2, 1, 7, 0, 0, 0, time.UTC).In(zone) // 10:00 МСК
+		r.b.Tick(context.Background())
+		if countWith(r, denis, "Будете?") != 1 || countWith(r, mentor, "Будете?") != 1 {
+			t.Fatalf("%s: вопрос — ровно в 10:00 МСК обоим", zone)
+		}
+		r.click(denis, "att:2027-02-01:yes")
+		contains(t, timelineText(r), "Отмечено: буду (10:00)")
+	}
+}
