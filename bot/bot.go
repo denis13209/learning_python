@@ -26,6 +26,19 @@ type Config struct {
 	FirstLesson string
 	// ApprovalDeadline — последний день утверждения программы (ГГГГ-ММ-ДД).
 	ApprovalDeadline string
+	// LocalRepo — папка вместо репозитория GitHub (локальная проверка бота).
+	LocalRepo string
+	// PollTimeout — сколько секунд Telegram держит запрос обновлений; в ускоренном времени — меньше.
+	PollTimeout int
+	// TestClock — ускоренное время для проверки: часы бота идут не по-настоящему.
+	TestClock bool
+}
+
+func newStore(cfg Config) Store {
+	if cfg.LocalRepo != "" {
+		return LocalStore{Root: cfg.LocalRepo}
+	}
+	return NewGitHub(cfg.GitHubAPI, cfg.Repo, cfg.Branch, cfg.GitHubToken)
 }
 
 // Расписание (МСК). Занятие — по понедельникам.
@@ -69,7 +82,7 @@ func mustLoc(name string) *time.Location {
 type Bot struct {
 	cfg  Config
 	tg   *Telegram
-	gh   *GitHub
+	gh   Store
 	st   *State
 	now  func() time.Time
 	hits map[int64][]time.Time
@@ -88,7 +101,7 @@ func NewBot(cfg Config, st *State) *Bot {
 	}
 	return &Bot{cfg: cfg, st: st, now: time.Now,
 		tg: NewTelegram(cfg.TelegramAPI, cfg.BotToken),
-		gh: NewGitHub(cfg.GitHubAPI, cfg.Repo, cfg.Branch, cfg.GitHubToken)}
+		gh: newStore(cfg)}
 }
 
 func (b *Bot) firstLesson() string {
@@ -222,7 +235,11 @@ func (b *Bot) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		b.Tick(ctx)
 		started := time.Now()
-		ups, err := b.tg.Updates(ctx, b.st.UpdateOffset, 20)
+		timeout := b.cfg.PollTimeout
+		if timeout <= 0 {
+			timeout = 20
+		}
+		ups, err := b.tg.Updates(ctx, b.st.UpdateOffset, timeout)
 		if err != nil {
 			log.Printf("getUpdates: %v", err)
 			select {
@@ -550,6 +567,9 @@ func (b *Bot) Handle(ctx context.Context, u Update) {
 
 // checkClock — часы сервера должны совпадать с часами Telegram, иначе всё расписание сдвинется.
 func (b *Bot) checkClock(ctx context.Context, tgTime time.Time) {
+	if b.cfg.TestClock {
+		return // ускоренное время расходится с Telegram намеренно
+	}
 	drift := b.now().Sub(tgTime)
 	if drift < 0 {
 		drift = -drift
@@ -723,8 +743,8 @@ func (b *Bot) statusText() string {
 	if n := len(b.st.Outbox); n > 0 {
 		out = append(out, fmt.Sprintf("Ждут записи в репозиторий: %d", n))
 	}
-	if !b.gh.Expires.IsZero() {
-		out = append(out, "Токен GitHub действует до "+b.gh.Expires.In(msk).Format("02.01.2006"))
+	if exp := b.gh.ExpiresAt(); !exp.IsZero() {
+		out = append(out, "Токен GitHub действует до "+exp.In(msk).Format("02.01.2006"))
 	}
 	return strings.Join(out, "\n")
 }

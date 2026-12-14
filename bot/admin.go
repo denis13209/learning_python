@@ -212,15 +212,16 @@ func (b *Bot) mondayArg(s string) (string, bool) {
 
 // tokenTick — заранее предупредить Дениса, что токен GitHub скоро истечёт (за 14, 7, 3, 1 и 0 дней).
 func (b *Bot) tokenTick(ctx context.Context, now time.Time) {
-	if b.gh.Expires.IsZero() {
+	exp := b.gh.ExpiresAt()
+	if exp.IsZero() {
 		return
 	}
-	days := int(b.gh.Expires.Sub(now).Hours() / 24)
+	days := int(exp.Sub(now).Hours() / 24)
 	switch days {
 	case 14, 7, 3, 1, 0:
 		b.alert(ctx, fmt.Sprintf("token-%d", days), 20*time.Hour, fmt.Sprintf("⏳ Токен GitHub бота истекает %s (осталось дней: %d). "+
 			"Выпусти новый fine-grained токен (Contents: Read and write, только этот репозиторий), замени GITHUB_TOKEN "+
 			"в /etc/lessonbot/lessonbot.env и выполни: sudo systemctl restart lessonbot",
-			b.gh.Expires.In(msk).Format("02.01.2006"), days))
+			exp.In(msk).Format("02.01.2006"), days))
 	}
 }

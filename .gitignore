@@ -28,3 +28,7 @@ allure-report/
 # Сборка бота
 bot/lessonbot
 bot/*.test
+bot/local/lessonbot.env
+lessonbot-local/
+lessonbot-local.zip
+state.json*
