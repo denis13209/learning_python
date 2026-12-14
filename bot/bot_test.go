@@ -1090,7 +1090,7 @@ func TestHomeworkReportWindows(t *testing.T) {
 		t.Fatalf("в 10:01 — один отчёт: %+v", m)
 	}
 	contains(t, m[0].Text, "все задания (2) приняты")
-	contains(t, m[0].Text, "Задание 2 — с 2-й попытки")
+	contains(t, m[0].Text, "Задание 2 «Текст задания 2» — с 2-й попытки")
 	contains(t, m[0].Text, "Итог: Задание 2: путал str и int")
 	r.at(5, "12:00")
 	if len(r.tg.to(mentor)) != 1 {

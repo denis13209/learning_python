@@ -1,3 +1,5 @@
+//go:build !js
+
 package main
 
 import (
@@ -19,11 +21,6 @@ type GitHub struct {
 	// Expires — срок действия токена из заголовка ответа GitHub (у fine-grained токенов он есть всегда).
 	Expires time.Time
 }
-
-// errAuth — токен GitHub недействителен, истёк или отозван.
-var errAuth = errors.New("токен GitHub недействителен или истёк")
-
-var errNotFound = errors.New("not found")
 
 func NewGitHub(api, repo, branch, token string) *GitHub {
 	return &GitHub{api: api, repo: repo, branch: branch, token: token, client: &http.Client{Timeout: 30 * time.Second}}
@@ -93,11 +90,6 @@ func (g *GitHub) Get(ctx context.Context, path string) (string, string, error) {
 	return string(data), f.SHA, err
 }
 
-type ghEntry struct {
-	Name string `json:"name"`
-	Type string `json:"type"` // file / dir
-}
-
 // List возвращает содержимое каталога; errNotFound, если каталога нет.
 func (g *GitHub) List(ctx context.Context, path string) ([]ghEntry, error) {
 	var e []ghEntry
@@ -134,20 +126,4 @@ func (g *GitHub) Delete(ctx context.Context, path, message string) error {
 	return g.do(ctx, http.MethodDelete, path, map[string]any{"message": message, "branch": g.branch, "sha": sha}, nil)
 }
 
-func stripNewlines(s string) string {
-	b := make([]byte, 0, len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] != '\n' && s[i] != '\r' {
-			b = append(b, s[i])
-		}
-	}
-	return string(b)
-}
-
-func truncate(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n]) + "…"
-}
+func (g *GitHub) ExpiresAt() time.Time { return g.Expires }

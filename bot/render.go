@@ -35,7 +35,13 @@ func stamp(t time.Time) string { return t.Format("02.01.2006 15:04") }
 func bullets(text string) string {
 	var out []string
 	for _, ln := range strings.Split(strings.TrimSpace(text), "\n") {
-		ln = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(ln), "-•*"))
+		ln = strings.TrimSpace(ln)
+		for _, mark := range []string{"- ", "• ", "* "} { // снимается только маркер списка; «**жирный**» и «---» остаются как есть
+			if strings.HasPrefix(ln, mark) {
+				ln = strings.TrimSpace(strings.TrimPrefix(ln, mark))
+				break
+			}
+		}
 		if ln != "" {
 			out = append(out, "- "+strings.ReplaceAll(ln, "|", "/"))
 		}
@@ -61,7 +67,8 @@ func additionsFor(f *Form, field string) string {
 func safeMD(s string) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	for i, ln := range lines {
-		t := strings.TrimSpace(ln)
+		t := strings.TrimSpace(ln) // без отступов: строка с 4 пробелами стала бы блоком кода
+		lines[i] = t
 		if strings.HasPrefix(t, "#") || strings.HasPrefix(t, "|") || strings.HasPrefix(t, "---") {
 			lines[i] = "\\" + t
 		}
@@ -103,7 +110,7 @@ func RenderLesson(l *Lesson) string {
 	var b strings.Builder
 	title := "Занятие " + l.Date
 	if l.Record == RecSubmitted && f.Topic != "" {
-		title += " · " + f.Topic
+		title += " · " + oneLine(f.Topic) // тема в одну строку: перенос сломал бы заголовок файла
 	}
 	status := "Состоялось"
 	if l.Record == RecHWOnly {

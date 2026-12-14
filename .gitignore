@@ -32,3 +32,6 @@ bot/local/lessonbot.env
 lessonbot-local/
 lessonbot-local.zip
 state.json*
+bot/emu/bot.wasm
+bot/emu/wasm_exec.js
+docs/simulation/items.h
