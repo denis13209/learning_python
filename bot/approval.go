@@ -36,7 +36,9 @@ func (b *Bot) askApproval(ctx context.Context) {
 	b.send(ctx, RoleMentor, fmt.Sprintf("📋 Нужно ваше решение: утвердить программу обучения Дениса.\n\n"+
 		"Срок — до %s включительно. До утверждения можно предложить правки: ИИ-преподаватель внесёт их в программу.\n"+
 		"После утверждения программа не меняется до конца обучения: ни темы, ни порядок, ни планка.\n\n"+
-		"Программа: %s", dmy(b.cfg.ApprovalDeadline), b.programURL()), approvalKeyboard())
+		"Особенно посмотрите фазу 12 «Рыночные навыки» (Kafka, RabbitMQ, Redis, Testcontainers): глубину каждой темы "+
+		"задаёт её «обязательный результат» — поправить её под опыт вашей команды можно только сейчас.\n\n"+
+		"Программа: %s\nФаза 12: %s", dmy(b.cfg.ApprovalDeadline), b.programURL(), b.fileURL("program/phase-12.md")), approvalKeyboard())
 }
 
 func (b *Bot) approvalButton(ctx context.Context, uid int64, action string, cb *tgCallback) {

@@ -738,6 +738,8 @@ func TestApprovalFlow(t *testing.T) {
 	m := last(r, mentor)
 	contains(t, m.Text, "утвердить программу")
 	contains(t, m.Text, "не меняется до конца обучения")
+	contains(t, m.Text, "Особенно посмотрите фазу 12")
+	contains(t, m.Text, "program/phase-12.md")
 	r.click(mentor, "appr:edit")
 	r.say(mentor, "T10 — добавить задачи на dict comprehension")
 	r.later(time.Minute)
