@@ -37,6 +37,11 @@ type tgUser struct {
 	Username  string `json:"username"`
 }
 
+type tgUsersShared struct {
+	RequestID int64    `json:"request_id"`
+	Users     []tgUser `json:"users"`
+}
+
 // tgContact — контакт, который Денис отправил боту (скрепка → Контакт). user_id есть, если у контакта есть Telegram.
 type tgContact struct {
 	UserID    int64  `json:"user_id"`
@@ -56,6 +61,8 @@ type tgMessage struct {
 	Date      int64      `json:"date"` // время отправки по часам Telegram (Unix)
 	Text      string     `json:"text"`
 	Contact   *tgContact `json:"contact"`
+	// UsersShared — пользователь, выбранный кнопкой «Выбрать преподавателя» (список чатов и контактов Telegram).
+	UsersShared *tgUsersShared `json:"users_shared"`
 }
 
 type tgCallback struct {
@@ -126,6 +133,29 @@ func (t *Telegram) Send(ctx context.Context, chat int64, text string, kb Keyboar
 	var m tgMessage
 	err := t.call(ctx, "sendMessage", p, &m)
 	return m.MessageID, err
+}
+
+// SendReply — сообщение с клавиатурой под полем ввода (reply keyboard) или командой убрать её.
+func (t *Telegram) SendReply(ctx context.Context, chat int64, text string, replyMarkup map[string]any) (int64, error) {
+	var m tgMessage
+	err := t.call(ctx, "sendMessage", map[string]any{"chat_id": chat, "text": text, "reply_markup": replyMarkup}, &m)
+	return m.MessageID, err
+}
+
+// EditMarkup — убрать кнопки под сообщением, не трогая текст.
+func (t *Telegram) EditMarkup(ctx context.Context, chat, msg int64) error {
+	return t.call(ctx, "editMessageReplyMarkup", map[string]any{"chat_id": chat, "message_id": msg,
+		"reply_markup": map[string]any{"inline_keyboard": [][]any{}}}, nil)
+}
+
+// SetCommands — меню команд для одного чата (посторонним меню не показывается).
+func (t *Telegram) SetCommands(ctx context.Context, chat int64, cmds [][2]string) error {
+	var list []map[string]string
+	for _, c := range cmds {
+		list = append(list, map[string]string{"command": c[0], "description": c[1]})
+	}
+	return t.call(ctx, "setMyCommands", map[string]any{"commands": list,
+		"scope": map[string]any{"type": "chat", "chat_id": chat}}, nil)
 }
 
 // SendHTML — сообщение с разметкой HTML (жирный, код). Текст должен быть уже экранирован.
