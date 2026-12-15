@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
 import sys
 from pathlib import Path
 
@@ -137,7 +138,7 @@ def build_readme() -> str:
         if ph["num"] == 8:
             rows.append(f"| | **Точка готовности к junior-автотестеру** | | | | **{fmt(junior)}** |")
     proj = [i for i in items if i["id"][0] == "P"]
-    proj_rows = [f"| {p['id']} | {p['title'].split(': ', 1)[1]} | фаза {p['phase']} | {fmt(p['end'])} |" for p in proj]
+    proj_rows = [f"| [{p['id']}](projects/{p['id']}.md) | {p['title'].split(': ', 1)[1]} | фаза {p['phase']} | {fmt(p['end'])} |" for p in proj]
     return f"""# Программа: автотестер бэкенда на Python
 
 {approval_banner()}
@@ -233,7 +234,9 @@ def build_readme() -> str:
 |---|---|---|---|
 {chr(10).join(proj_rows)}
 
-Каждый проект — отдельный публичный репозиторий с README, тестами, линтером и типизацией. Все связаны с тем, что делает команда ученика: Linux-серверы, сервисы на FastAPI и DRF, PostgreSQL, Docker, GitLab CI и Jenkins. Плюс два пункта «Python на работе» (W01, W02) на реальных сервисах команды.
+Каждый проект — отдельный публичный репозиторий с README, тестами, линтером и типизацией, и каждый решает задачу, которую автотестер решает на настоящей работе: Linux-серверы, сервисы на FastAPI и DRF, PostgreSQL, Docker, GitLab CI и Jenkins. Плюс два пункта «Python на работе» (W01, W02) на реальных сервисах команды.
+
+Полные ТЗ проектов и правила проектной работы — [projects/](projects/README.md). Главное: в проекте нет нового материала — только пройденные темы; каждая пройденная тема применяется в проекте не позже следующего проекта; перед проектом — прототипы его частей в пункте повторения и входная проверка по каждому этапу. Сборка программы проверяет карты тем автоматически.
 
 ## Сроки
 
@@ -351,8 +354,47 @@ def build_skills() -> str:
     return "\n".join(out)
 
 
+TOPIC_ID = re.compile(r"\b([TA])(\d{2})\b(?:–[TA](\d{2}))?")
+
+
+def project_topics(pid: str) -> tuple[set[str], set[str]]:
+    """Темы из ТЗ проекта: все упомянутые и те, что в карте тем."""
+    text = (PROGRAM / "projects" / f"{pid}.md").read_text(encoding="utf-8")
+    def ids(chunk: str) -> set[str]:
+        out: set[str] = set()
+        for kind, a, b in TOPIC_ID.findall(chunk):
+            for n in range(int(a), int(b or a) + 1):
+                out.add(f"{kind}{n:02d}")
+        return out
+    in_map: set[str] = set()
+    part = text.split("## Карта тем", 1)[1].split("\n## ", 1)[0]
+    for line in part.splitlines():
+        if line.startswith("| ") and not line.startswith("| Тема"):
+            in_map |= ids(line.split("|")[1])
+    return ids(text), in_map
+
+
+def check_projects() -> None:
+    """Правила проектов: только пройденное; каждая тема — в проекте не позже следующего после неё."""
+    order = [i["id"] for i in all_items()]
+    pos = {i: n for n, i in enumerate(order)}
+    projects = [i for i in order if i[0] == "P"]
+    maps = {}
+    for p in projects:
+        mentioned, in_map = project_topics(p)
+        future = sorted(t for t in mentioned if t in pos and pos[t] > pos[p])
+        assert not future, f"{p}: в ТЗ темы, которых ещё не было: {future}"
+        maps[p] = in_map
+    for t in order:
+        if t[0] != "T" or pos[t] > pos[projects[-1]]:
+            continue
+        after = [p for p in projects if pos[p] > pos[t]][:2]
+        assert any(t in maps[p] for p in after), f"тема {t} не применяется ни в {after[0]}, ни в следующем проекте"
+
+
 def main() -> None:
     schedule()
+    check_projects()
     ids = [i["id"] for i in all_items()]
     assert len(ids) == len(set(ids)), "повтор ID"
     PROGRAM.mkdir(exist_ok=True)
