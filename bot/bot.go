@@ -81,6 +81,9 @@ type Bot struct {
 	hits map[int64][]time.Time
 	// botName — имя бота в Telegram для ссылки t.me/…; узнаётся при первой надобности.
 	botName string
+	// ping — «пульс» для внешнего сторожа (HEALTHCHECK_URL); nil — сторож не настроен.
+	ping     func(context.Context)
+	lastPing time.Time
 }
 
 func NewBot(cfg Config, st *State) *Bot {
@@ -223,9 +226,12 @@ func (b *Bot) save() {
 
 // Run — главный цикл: длинный опрос Telegram и планировщик между опросами.
 func (b *Bot) Run(ctx context.Context) {
+	b.startup()
 	b.setCommands(ctx)
 	backoff := time.Second
+	defer b.shutdown()
 	for ctx.Err() == nil {
+		b.heartbeat(ctx)
 		b.Tick(ctx)
 		started := time.Now()
 		ups, err := b.tg.Updates(ctx, b.st.UpdateOffset, pollTimeout(b.clock(), b.cfg.PollTimeout))
@@ -256,6 +262,47 @@ func (b *Bot) Run(ctx context.Context) {
 			b.Handle(ctx, u)
 		}
 	}
+}
+
+// startup отмечает, что бот работает. Если отметка осталась от прошлого запуска — он завершился аварийно:
+// процесс упал или сервер перезагрузился. Тогда Денис получает одно сообщение (в первом такте).
+func (b *Bot) startup() {
+	if b.st.Running {
+		when := "время неизвестно"
+		if !b.st.savedAt.IsZero() {
+			when = "последнее сохранение — " + b.st.savedAt.In(msk).Format("02.01 15:04") + " МСК"
+		}
+		note := "🔄 Бот перезапущен после сбоя (" + when + "). Записи, анкеты и расписание сохранены; " +
+			"пропущенное по расписанию бот выполнит сам. Если около этого времени ты или преподаватель нажимали кнопку " +
+			"и не получили ответа — нажмите ещё раз."
+		if b.st.LoadNote != "" {
+			note = b.st.LoadNote + "\n\n" + note
+		}
+		b.st.LoadNote = note
+		log.Print("предыдущий запуск завершился аварийно")
+	}
+	b.st.Running = true
+	b.save()
+}
+
+// shutdown — штатная остановка: отметка «работает» снимается, следующий запуск не считается аварийным.
+func (b *Bot) shutdown() {
+	b.st.Running = false
+	b.save()
+}
+
+// heartbeat раз в минуту отмечается у внешнего сторожа. Отметка идёт из главного цикла:
+// если цикл завис или сервер упал, отметок нет — и сторож пишет Денису.
+func (b *Bot) heartbeat(ctx context.Context) {
+	if b.ping == nil {
+		return
+	}
+	now := time.Now()
+	if now.Sub(b.lastPing) < time.Minute {
+		return
+	}
+	b.lastPing = now
+	go b.ping(ctx)
 }
 
 // ---------------------------------------------------------------- планировщик
