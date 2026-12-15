@@ -195,8 +195,13 @@ type State struct {
 	JournalLocked bool `json:"journal_locked,omitempty"`
 	// LoadNote — что случилось при загрузке состояния (сообщается Денису при первом тике, не сохраняется).
 	LoadNote string `json:"-"`
-	path     string
-	last     []byte
+	// Running — бот работает; штатная остановка снимает отметку. Если при запуске она стоит — прошлый запуск
+	// завершился аварийно (падение процесса, перезагрузка сервера), и Денис получает одно сообщение об этом.
+	Running bool `json:"running,omitempty"`
+	// savedAt — когда файл состояния последний раз записан на диск (время модификации при загрузке).
+	savedAt time.Time
+	path    string
+	last    []byte
 }
 
 // Approval — утверждение программы наставником.
@@ -239,6 +244,9 @@ func LoadState(path string) (*State, error) {
 		}
 	}
 	s.path = path
+	if fi, err := os.Stat(path); err == nil {
+		s.savedAt = fi.ModTime()
+	}
 	if s.Lessons == nil {
 		s.Lessons = map[string]*Lesson{}
 	}

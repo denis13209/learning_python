@@ -99,6 +99,12 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	b := NewBot(cfg, st)
+	// Внешний сторож: адрес проверки на healthchecks.io (или подобном сервисе); пусто — сторож не используется.
+	if u := os.Getenv("HEALTHCHECK_URL"); u != "" {
+		registerSecret(u)
+		b.ping = newPinger(u)
+		log.Print("внешний сторож включён: отметка раз в минуту")
+	}
 	// Ускоренное время для проверки: TEST_START — с какого момента (МСК), TEST_SPEED — во сколько раз быстрее.
 	if start := os.Getenv("TEST_START"); start != "" {
 		t0, err := time.ParseInLocation("2006-01-02 15:04", start, msk)
