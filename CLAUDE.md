@@ -9,3 +9,4 @@
 
 Не редактируй `program/` и `ai/tools/`: до срока утверждения — только по правке наставника (`ai/PROMPT.md`, раздел 10), после — никогда.
 Не редактируй файлы, которые пишет бот: `mentor/attendance.md`, `mentor/approval.md`, анкеты в `mentor/lessons/`, `homework/*/review.md`. Код бота — в `bot/`, меняется только по прямой просьбе Дениса.
+Не редактируй вручную `ai/METRICS.md` и строки «Метрики по неделям» в `PROGRESS.md`: их считает `ai/scripts/metrics.py` (после push — GitHub сам).

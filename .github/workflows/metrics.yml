@@ -1,0 +1,52 @@
+# Пересчёт аналитики после каждого push: ai/METRICS.md и «Метрики по неделям» в PROGRESS.md.
+# ИИ-преподаватель берёт цифры из готового файла и не считает их сам — так они точные,
+# даже если в чате нельзя запускать код.
+name: metrics
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ai/**"
+      - "PROGRESS.md"
+      - "mentor/attendance.md"
+      - "homework/**"
+      - "!ai/METRICS.md"
+  schedule:
+    - cron: "1 21 * * *" # 00:01 МСК — «сегодня» в файле меняется и без новых записей
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: metrics
+  cancel-in-progress: false
+
+jobs:
+  metrics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Тесты аналитики
+        run: python -m unittest ai/scripts/test_metrics.py
+      - name: Пересчёт
+        run: |
+          python ai/scripts/progress.py
+          python ai/scripts/metrics.py
+      - name: Коммит, если цифры изменились
+        run: |
+          git config user.name "metrics-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ai/METRICS.md PROGRESS.md
+          if git diff --cached --quiet; then echo "без изменений"; exit 0; fi
+          git commit -m "Метрики пересчитаны"
+          for i in 1 2 3; do
+            git pull --rebase && git push && exit 0
+            sleep 5
+          done
+          exit 1
