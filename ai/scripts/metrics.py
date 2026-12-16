@@ -32,6 +32,10 @@ CATEGORIES = {
     "CONC": "понимание", "IDIOM": "стиль Python", "ERR": "обработка ошибок", "TEST": "тесты",
     "TOOL": "инструменты", "PROC": "процесс сдачи", "MENT": "замечание наставника",
 }
+FLAGS = {"REG", "EXPL"}  # отметки в заголовке ошибки, не категории
+MIN_TASKS_FOR_TREND = 10  # меньше — стрелка не рисуется: на малой выборке тренд — шум
+MIN_REVIEWS_FOR_TREND = 5
+CLUSTER = 3  # столько ошибок одной категории за неделю — сигнал для «🔴 Знания»
 SPACED = (3, 7, 21, 60)
 
 
@@ -120,6 +124,7 @@ class Error:
     repeats: int = 0
     source: str = ""
     summary: str = ""
+    expl: bool = False  # код принят, а объяснить, почему он работает, не смог — «иллюзия понимания»
 
 
 @dataclass
@@ -181,19 +186,22 @@ def load(root: Path, today: dt.date) -> Repo:
             continue
         fields = dict(re.findall(r"^- \*\*(.+?):\*\*\s*(.*)$", body, re.M))
         rep = re.sub(r"\D", "", fields.get("Повторов", "")) or "0"
-        r.errors.append(Error(parts[0], next((x for x in parts[1:-1] if x != "REG"), "?"), "REG" in parts,
+        r.errors.append(Error(parts[0], next((x for x in parts[1:-1] if x not in FLAGS), "?"), "REG" in parts,
                               parts[-1], fields.get("Пункт / задание", "").split("/")[0].strip(),
                               date(fields.get("Дата")), repeats=int(rep), source=fields.get("Тема-источник", ""),
-                              summary=fields.get("Суть", "")))
+                              summary=fields.get("Суть", ""), expl="EXPL" in parts))
     for row in table(read(root / "ai" / "errors" / "CLOSED.md")):
         eid = row.get("ID", "")
         if not re.fullmatch(r"E\d+", eid):
             continue
         cat = row.get("Категория", "")
         rep = re.sub(r"\D", "", row.get("Повторов", "")) or "0"
-        r.errors.append(Error(eid, cat.replace("REG", "").replace("·", "").strip() or "?", "REG" in cat, "Закрыта",
+        name = cat
+        for f in FLAGS:
+            name = name.replace(f, "")
+        r.errors.append(Error(eid, name.replace("·", "").strip() or "?", "REG" in cat, "Закрыта",
                               row.get("Пункт", ""), date(row.get("Открыта")), date(row.get("Закрыта")),
-                              int(rep), summary=row.get("Суть", "")))
+                              int(rep), summary=row.get("Суть", ""), expl="EXPL" in cat))
 
     state = read(root / "ai" / "STATE.md")
     for sec in ("Сейчас", "Наставник"):
@@ -302,9 +310,11 @@ def hours(m: int) -> str:
     return f"{m // 60} ч {m % 60:02d} мин"
 
 
-def trend(now: int, now_n: int, prev: int, prev_n: int) -> str:
-    if not now_n or not prev_n:
+def trend(now: int, now_n: int, prev: int, prev_n: int, need: int = MIN_TASKS_FOR_TREND) -> str:
+    if not now_n:
         return ""
+    if now_n < need or prev_n < need:
+        return " (мало данных для тренда)"
     a, b = now / now_n, prev / prev_n
     if abs(a - b) < 0.05:
         return " (как неделю назад)"
@@ -333,6 +343,32 @@ def due_list(r: Repo, horizon: int = 7) -> list[tuple[dt.date, str]]:
         if d <= end:
             out.append((d, f"слабое место «{w.name}» — одно задание в новом контексте ({w.clean}/3 чистых подряд)"))
     return sorted(out)
+
+
+def signals(r: Repo) -> list[tuple[str, str, list[str]]]:
+    """Сигналы для «🔴 Знания»: код, текст простыми словами, ID ошибок-оснований."""
+    out: list[tuple[str, str, list[str]]] = []
+    live = [e for e in r.errors if e.status != "Закрыта"]
+    reg = [e for e in live if e.reg]
+    if reg:
+        out.append(("REG", "вернулись ошибки из уже пройденных тем (" + ", ".join(sorted({e.source or e.item for e in reg})) + ")",
+                    [e.id for e in reg]))
+    ment = [e for e in live if e.category == "MENT"]
+    if ment:
+        out.append(("MENT", "не отработаны ваши замечания с занятия", [e.id for e in ment]))
+    rep = [e for e in live if e.repeats > 0]
+    if rep:
+        out.append(("REPEAT", "одна и та же ошибка повторилась", [e.id for e in rep]))
+    expl = [e for e in live if e.expl]
+    if expl:
+        out.append(("EXPL", "код верный, а объяснить, почему он работает, не может — риск на собеседовании", [e.id for e in expl]))
+    start = week_start(r.today)
+    week_errs = [e for e in r.errors if e.opened and start <= e.opened <= r.today]
+    for cat in sorted({e.category for e in week_errs}):
+        es = [e for e in week_errs if e.category == cat]
+        if len(es) >= CLUSTER and cat != "MENT":
+            out.append((f"CLUSTER-{cat}", f"{len(es)} ошибки за неделю одного вида: {CATEGORIES.get(cat, cat)}", [e.id for e in es]))
+    return out
 
 
 def consistency(r: Repo) -> list[str]:
@@ -454,27 +490,24 @@ def render(r: Repo) -> str:
         f"Неделя {fmt(this)}–{fmt(this + dt.timedelta(days=6))} (по {fmt(today)}); в скобках — динамика к прошлой неделе.",
         "",
         f"- занимался {hours(w.minutes)} при плане 7–10,5 ч, дней с занятиями: {w.days} из 7 (неделю назад {hours(pw.minutes)}, {pw.days} из 7)",
-        f"- задач решено {w.tasks}, с первой попытки — {w.first} ({pct(w.first, w.tasks)}){trend(w.first, w.tasks, pw.first, pw.tasks)}",
-        f"- повторение старых тем: {w.rev} задач, без ошибок — {pct(w.rev_ok, w.rev)}{trend(w.rev_ok, w.rev, pw.rev_ok, pw.rev)}",
+        f"- задач решено: {w.tasks}, с первой попытки — {w.first} ({pct(w.first, w.tasks)}){trend(w.first, w.tasks, pw.first, pw.tasks)}",
+        f"- повторение старых тем — задач: {w.rev}, без ошибок — {pct(w.rev_ok, w.rev)}{trend(w.rev_ok, w.rev, pw.rev_ok, pw.rev, MIN_REVIEWS_FOR_TREND)}",
         f"- ошибок: новых {w.new_err}, разобрано и закрыто {w.closed_err}; ошибок в старых темах: {w.reg}",
     ]
     since = today - dt.timedelta(days=27)
     recent = [e for e in r.errors if e.opened and e.opened >= since]
-    if recent:
-        top = max({e.category for e in recent}, key=lambda c: sum(e.category == c for e in recent))
-        n = sum(e.category == top for e in recent)
+    top = max({e.category for e in recent}, key=lambda c: sum(e.category == c for e in recent)) if recent else ""
+    n = sum(e.category == top for e in recent)
+    if n >= 2:  # одна ошибка — ещё не «чаще всего»
         out.append(f"- чаще всего ошибается за 4 недели: {CATEGORIES.get(top, top)} — {n} из {len(recent)}")
-    out += ["", "**Черновик двух строк сводки** — ИИ проверяет и дописывает причину словами:", ""]
-    red = []
-    reg_open = [e for e in r.errors if e.reg and e.status != "Закрыта"]
-    if reg_open:
-        red.append("вернулись ошибки из закрытых тем: " + ", ".join(f"{e.id} ({e.source or e.item})" for e in reg_open))
-    ment = [e for e in r.errors if e.category == "MENT" and e.status != "Закрыта"]
-    if ment:
-        red.append("не отработаны замечания наставника: " + ", ".join(e.id for e in ment))
-    if any(e.repeats > 0 and e.status != "Закрыта" for e in r.errors):
-        red.append("ошибка повторилась: " + ", ".join(e.id for e in r.errors if e.repeats > 0 and e.status != "Закрыта"))
-    out.append("- 🔴 Знания: " + ("; ".join(red) if red else "по записям проблем нет (застревание на понятии ИИ видит по журналу)"))
+    sig = signals(r)
+    out += ["", "## Сигналы для «🔴 Знания»", "",
+            "> Каждый сигнал обязан попасть в сводку: паттерн словами, номера ошибок как основание и действие для "
+            "наставника. Сводку проверяет `ai/scripts/validate_brief.py`.", ""]
+    out += [f"- {code} — {text} — основание: {', '.join(ids)}" for code, text, ids in sig] or ["Сигналов нет."]
+    out += ["", "**Черновик двух строк сводки** — ИИ проверяет и дописывает паттерн словами и действие:", ""]
+    out.append("- 🔴 Знания: " + ("; ".join(t for _, t, _ in sig) if sig
+                                  else "по записям проблем нет — действий не требуется (застревание на понятии ИИ видит по журналу)"))
     lag = r.progress.get("Отставание от плана", "")
     m = re.search(r"-?\d+", lag)
     lag_n = int(m[0]) if m else 0

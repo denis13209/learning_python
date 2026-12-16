@@ -121,11 +121,11 @@ class MetricsTest(unittest.TestCase):
 
     def test_brief_lines_and_trend(self) -> None:
         text = self.run_on("14.03.2027")
-        self.assertIn("с первой попытки — 3 (60 %) (↓ неделю назад было 100 %)", text)
-        self.assertIn("🔴 Знания: вернулись ошибки из закрытых тем: E002 (A01)", text)
-        self.assertIn("ошибка повторилась: E002", text)
+        self.assertIn("с первой попытки — 3 (60 %) (мало данных для тренда)", text)  # 5 и 4 задачи — меньше 10
+        self.assertIn("- REG — вернулись ошибки из уже пройденных тем (A01) — основание: E002", text)
+        self.assertIn("- REPEAT — одна и та же ошибка повторилась — основание: E002", text)
         self.assertIn("🟡 График: по плану; занятий с ИИ 2 ч 30 мин — меньше плановых 7 ч", text)
-        self.assertIn("чаще всего ошибается за 4 недели", text)
+        self.assertNotIn("чаще всего ошибается", text)  # по одной ошибке каждого вида — это не паттерн
 
     def test_consistency_catches_broken_records(self) -> None:
         j = self.dir / "ai/topics/T10.md"
@@ -146,6 +146,55 @@ class MetricsTest(unittest.TestCase):
         p.write_text(p.read_text(encoding="utf-8").replace("| 01.03.2027 | 1.5 |", "| 01.03.2027 | 9.9 |"), encoding="utf-8")
         self.run_on("13.03.2027")
         self.assertIn("| 01.03.2027 | 9.9 |", (self.dir / "PROGRESS.md").read_text(encoding="utf-8"))
+
+    def add_tasks(self, day: str, n: int, ok: int, prefix: str) -> None:
+        j = self.dir / "ai/topics/T10.md"
+        rows = "".join(f"| {prefix}-{i:02d} | {day} | У2 | с нуля | {'✅' if i < ok else '❌'} | — |\n" for i in range(n))
+        j.write_text(j.read_text(encoding="utf-8").rstrip() + "\n" + rows, encoding="utf-8")
+
+    def test_trend_only_with_enough_data(self) -> None:
+        self.add_tasks("03.03.2027", 10, 5, "T10-P")   # прошлая неделя: 14 задач, 9 с первой попытки
+        self.add_tasks("11.03.2027", 10, 10, "T10-N")  # эта неделя: 15 задач, 13 с первой попытки
+        text = self.run_on("14.03.2027")
+        self.assertIn("задач решено: 15, с первой попытки — 13 (87 %) (↑ неделю назад было 64 %)", text)
+
+    def test_signals_cluster_and_illusion(self) -> None:
+        extra = "".join(f"""
+### E01{i} · ATT · Открыта
+- **Пункт / задание:** T10 / T10-0{i}
+- **Дата:** 11.03.2027
+- **Суть:** не тот формат вывода
+- **Повторов:** 0
+""" for i in range(3)) + """
+### E020 · EXPL · CONC · Открыта
+- **Пункт / задание:** T10 / T10-04
+- **Дата:** 12.03.2027
+- **Суть:** код принят, объяснить, почему default-список общий, не смог
+- **Повторов:** 0
+"""
+        p = self.dir / "ai/errors/OPEN.md"
+        p.write_text(p.read_text(encoding="utf-8") + extra, encoding="utf-8")
+        text = self.run_on("14.03.2027")
+        self.assertIn("- CLUSTER-ATT — 4 ошибки за неделю одного вида: внимательность к требованиям — основание: E001, E010, E011, E012", text)
+        self.assertIn("- EXPL — код верный, а объяснить, почему он работает, не может — риск на собеседовании — основание: E020", text)
+        r = metrics.load(self.dir, metrics.date("14.03.2027"))
+        self.assertEqual(next(e for e in r.errors if e.id == "E020").category, "CONC")  # EXPL — отметка, не категория
+
+    def test_fast_on_big_history(self) -> None:
+        import time
+        topics = self.dir / "ai/topics"
+        for k in range(100):
+            rows = "".join(f"| X{k:02d}-{i:03d} | {1 + i % 28:02d}.02.2027 | У3 | с нуля | {'✅' if i % 4 else '❌'} | — |\n"
+                           for i in range(100))
+            (topics / f"T{k:02d}.md").write_text(
+                f"# T{k:02d}\n\n## Задания\n\n| ID | Дата | Уровень | Тип | Отметка | Ошибки |\n|---|---|---|---|---|---|\n{rows}",
+                encoding="utf-8")
+        closed = "".join(f"| E{n:04d} | LOG | T01 | x | 01.02.2027 | 02.02.2027 | 0 |\n" for n in range(100, 1100))
+        c = self.dir / "ai/errors/CLOSED.md"
+        c.write_text(c.read_text(encoding="utf-8").rstrip() + "\n" + closed, encoding="utf-8")
+        t = time.perf_counter()
+        self.run_on("01.03.2027")
+        self.assertLess(time.perf_counter() - t, 5.0)  # 10 000 заданий и 1000 ошибок
 
     def test_empty_repo_works(self) -> None:
         (self.dir / "ai/topics/T10.md").unlink()
