@@ -10,6 +10,7 @@ on:
       - "ai/**"
       - "PROGRESS.md"
       - "mentor/attendance.md"
+      - "mentor/briefs/**"
       - "homework/**"
       - "!ai/METRICS.md"
   schedule:
@@ -33,7 +34,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Тесты аналитики
-        run: python -m unittest ai/scripts/test_metrics.py
+        run: python -m unittest ai/scripts/test_metrics.py ai/scripts/test_validate_brief.py
       - name: Пересчёт
         run: |
           python ai/scripts/progress.py
@@ -50,3 +51,24 @@ jobs:
             sleep 5
           done
           exit 1
+
+  # Сводка наставнику проверяется по METRICS.md того же коммита: цифры, сигналы, действия, термины.
+  # Не прошла — job красный, и GitHub пишет владельцу репозитория письмо.
+  brief:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name == 'push'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Проверка изменённых сводок
+        run: |
+          files=$(git diff --name-only "${{ github.event.before }}" "${{ github.sha }}" -- 'mentor/briefs/*.md' 2>/dev/null | grep -v '/_' || true)
+          if [ -z "$files" ]; then echo "сводки не менялись"; exit 0; fi
+          existing=$(for f in $files; do [ -f "$f" ] && echo "$f"; done)
+          [ -z "$existing" ] && exit 0
+          python ai/scripts/validate_brief.py $existing
