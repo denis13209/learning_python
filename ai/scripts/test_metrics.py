@@ -121,11 +121,32 @@ class MetricsTest(unittest.TestCase):
 
     def test_brief_lines_and_trend(self) -> None:
         text = self.run_on("14.03.2027")
-        self.assertIn("с первой попытки — 3 (60 %) (мало данных для тренда)", text)  # 5 и 4 задачи — меньше 10
+        self.assertIn("с первой попытки — 3 (60 %)\n", text)  # 5 и 4 задачи — меньше 10: без стрелки и без оговорки
+        self.assertNotIn("мало данных", text)
         self.assertIn("- REG — вернулись ошибки из уже пройденных тем (A01) — основание: E002", text)
         self.assertIn("- REPEAT — одна и та же ошибка повторилась — основание: E002", text)
         self.assertIn("🟡 График: по плану; занятий с ИИ 2 ч 30 мин — меньше плановых 7 ч", text)
         self.assertNotIn("чаще всего ошибается", text)  # по одной ошибке каждого вида — это не паттерн
+
+    def test_monday_shows_last_week_for_todays_brief(self) -> None:
+        """В понедельник «Неделя в цифрах» — прошедшая неделя: это неделя сегодняшней сводки (пересчёт в 00:01
+        не должен обнулять цифры сводки, которую наставник получает в тот же день)."""
+        sunday = self.run_on("14.03.2027")
+        monday = self.run_on("15.03.2027")
+        week = lambda t: t.split("## Неделя в цифрах")[1].split("## Сигналы")[0]  # noqa: E731
+        lines = lambda t: [ln for ln in week(t).splitlines() if ln.startswith("- ")]  # noqa: E731
+        self.assertEqual(lines(sunday), lines(monday))
+        self.assertIn("для сводки к 15.03.2027", monday)
+        self.assertIn("(по 14.03.2027)", monday)
+        self.assertEqual(self.run_on("16.03.2027").count("занимался 0 ч 00 мин"), 1)  # со вторника — новая неделя
+
+    def test_empty_lines_are_not_printed(self) -> None:
+        """Нет прошлой недели — нет скобки «неделю назад 0 ч»; не было повторения — нет строки «нет данных»."""
+        text = self.run_on("07.03.2027")  # неделя 01.03–07.03: одно занятие, повторений нет, неделя до неё пустая
+        week = text.split("## Неделя в цифрах")[1].split("## Сигналы")[0]
+        self.assertNotIn("неделю назад 0 ч 00 мин", week)
+        self.assertNotIn("повторение старых тем", week)
+        self.assertNotIn("нет данных", week)
 
     def test_consistency_catches_broken_records(self) -> None:
         j = self.dir / "ai/topics/T10.md"
