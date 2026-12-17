@@ -92,6 +92,16 @@ class ValidateBriefTest(unittest.TestCase):
         problems = check(GOOD.replace("**🟡 График:**", "**График:**"), METRICS, DAY)
         self.assertIn("нет обязательной строки **🟡 График:**", problems)
 
+    def test_line_limit_before_days(self) -> None:
+        """ТЗ 6.6: до «По дням» не больше 30 строк; пустые строки не считаются."""
+        base = GOOD.rstrip() + "\n\n**По дням**\n- 15.03 · 60 мин · T10 · —\n"
+        n = sum(1 for ln in base.split("**По дням**")[0].splitlines() if ln.strip())
+        fill = lambda k: base.replace("**По дням**", "".join(f"строка {i}\n" for i in range(k)) + "**По дням**")  # noqa: E731
+        self.assertEqual(check(fill(30 - n), METRICS, DAY), [])
+        problems = check(fill(31 - n), METRICS, DAY)
+        self.assertTrue(any("до «По дням» 31 строк" in p for p in problems), problems)
+        self.assertEqual(check(fill(30 - n).replace("\n\n", "\n\n\n\n"), METRICS, DAY), [])  # пустые строки не в счёт
+
     def test_real_examples_pass(self) -> None:
         root = Path(__file__).resolve().parents[2]
         first = (root / "mentor/briefs/2027-02-01.md").read_text(encoding="utf-8")

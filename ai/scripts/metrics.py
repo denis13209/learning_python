@@ -145,6 +145,7 @@ class Repo:
     concepts: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     errors: list[Error] = field(default_factory=list)
     spaced: list[dict[str, str]] = field(default_factory=list)
+    observations: list[dict[str, str]] = field(default_factory=list)  # STUDENT.md, «Наблюдения»
     delayed: list[dict[str, str]] = field(default_factory=list)
     weak: list[Weak] = field(default_factory=list)
     state: dict[str, str] = field(default_factory=dict)
@@ -210,7 +211,9 @@ def load(root: Path, today: dt.date) -> Repo:
     r.spaced = table(section(state, "Повторение по графику"))
     r.delayed = table(section(state, "Отложенные проверки"))
 
-    for row in table(section(read(root / "ai" / "STUDENT.md"), "Слабые места (подтверждённые)")):
+    student = read(root / "ai" / "STUDENT.md")
+    r.observations = [row for row in table(section(student, "Наблюдения")) if any(v.strip() for v in row.values())]
+    for row in table(section(student, "Слабые места (подтверждённые)")):
         name = row.get("Слабое место", "")
         if name:
             clean = re.sub(r"\D", "", row.get("Чистых подряд", "").split("/")[0]) or "0"
@@ -234,12 +237,29 @@ def load(root: Path, today: dt.date) -> Repo:
 
 # ---------------------------------------------------------------- расчёты
 
+def cat_order(c: str) -> tuple[int, str]:
+    """Постоянный порядок категорий — как в ai/errors/README.md."""
+    keys = list(CATEGORIES)
+    return (keys.index(c) if c in keys else len(keys), c)
+
+
 def pct(a: int, b: int) -> str:
     return f"{round(100 * a / b)} %" if b else "нет данных"
 
 
 def week_start(d: dt.date) -> dt.date:
     return d - dt.timedelta(days=d.weekday())
+
+
+def brief_week(today: dt.date) -> dt.date:
+    """Понедельник недели, цифры которой идут в ближайшую сводку наставнику.
+
+    Сводка — к занятию в понедельник, её период — по воскресенье. Со вторника по воскресенье это текущая неделя
+    (сводка к следующему понедельнику), а в понедельник — прошедшая: это неделя сегодняшней сводки. Иначе пересчёт
+    в 00:01 понедельника обнулял бы цифры сводки, которую наставник получает в тот же день.
+    """
+    start = week_start(today)
+    return start - dt.timedelta(days=7) if today.weekday() == 0 else start
 
 
 def dated_tasks(r: Repo) -> list[Task]:
@@ -314,7 +334,7 @@ def trend(now: int, now_n: int, prev: int, prev_n: int, need: int = MIN_TASKS_FO
     if not now_n:
         return ""
     if now_n < need or prev_n < need:
-        return " (мало данных для тренда)"
+        return ""  # мало данных: стрелку не рисуем и оговорку не пишем — наставнику она ничего не даёт
     a, b = now / now_n, prev / prev_n
     if abs(a - b) < 0.05:
         return " (как неделю назад)"
@@ -362,8 +382,9 @@ def signals(r: Repo) -> list[tuple[str, str, list[str]]]:
     expl = [e for e in live if e.expl]
     if expl:
         out.append(("EXPL", "код верный, а объяснить, почему он работает, не может — риск на собеседовании", [e.id for e in expl]))
-    start = week_start(r.today)
-    week_errs = [e for e in r.errors if e.opened and start <= e.opened <= r.today]
+    start = brief_week(r.today)
+    end = min(start + dt.timedelta(days=6), r.today)
+    week_errs = [e for e in r.errors if e.opened and start <= e.opened <= end]
     for cat in sorted({e.category for e in week_errs}):
         es = [e for e in week_errs if e.category == cat]
         if len(es) >= CLUSTER and cat != "MENT":
@@ -371,8 +392,19 @@ def signals(r: Repo) -> list[tuple[str, str, list[str]]]:
     return out
 
 
+MAX_OBSERVATIONS = 15  # ai/STUDENT.md, «Наблюдения»: не больше 15 действующих строк
+EVIDENCE = re.compile(r"E\d{3}|[TAREPWKM]\d\d-\d\d|\d{4}-\d\d-\d\d|\d\d\.\d\d\.\d{4}")
+
+
 def consistency(r: Repo) -> list[str]:
     msgs = list(r.warnings)
+    if len(r.observations) > MAX_OBSERVATIONS:
+        msgs.append(f"STUDENT.md, «Наблюдения»: {len(r.observations)} строк, можно не больше {MAX_OBSERVATIONS} — "
+                    "сведите похожие в одну (номера заданий и ошибок сохраните), устаревшие удалите")
+    bare = [row.get("Наблюдение", "")[:40] for row in r.observations if not EVIDENCE.search(row.get("Доказательство", ""))]
+    if bare:
+        msgs.append("STUDENT.md, «Наблюдения»: нет доказательства (номер задания, ошибки или дата занятия) — "
+                    + "; ".join(f"«{b}»" for b in bare))
     ids = [e.id for e in r.errors]
     dup = sorted({i for i in ids if ids.count(i) > 1})
     if dup:
@@ -418,9 +450,10 @@ def consistency(r: Repo) -> list[str]:
 
 def render(r: Repo) -> str:
     today = r.today
-    this = week_start(today)
+    this = brief_week(today)
     prev = this - dt.timedelta(days=7)
     w, pw = week(r, this), week(r, prev)
+    upto = min(this + dt.timedelta(days=6), today)
     md, why = mode(r)
     ok14, n14 = retention(r, today - dt.timedelta(days=13), today)
     open_errs = [e for e in r.errors if e.status == "Открыта"]
@@ -464,7 +497,7 @@ def render(r: Repo) -> str:
     if r.errors:
         out += ["| Категория | Всего | За 4 недели | Открыто |", "|---|---|---|---|"]
         since = today - dt.timedelta(days=27)
-        cats = sorted({e.category for e in r.errors}, key=lambda c: -sum(e.category == c for e in r.errors))
+        cats = sorted({e.category for e in r.errors}, key=lambda c: (-sum(e.category == c for e in r.errors), cat_order(c)))
         for c in cats:
             es = [e for e in r.errors if e.category == c]
             recent = sum(1 for e in es if e.opened and e.opened >= since)
@@ -487,19 +520,29 @@ def render(r: Repo) -> str:
         "",
         "## Неделя в цифрах — для сводки наставнику",
         "",
-        f"Неделя {fmt(this)}–{fmt(this + dt.timedelta(days=6))} (по {fmt(today)}); в скобках — динамика к прошлой неделе.",
+        f"Неделя {fmt(this)}–{fmt(this + dt.timedelta(days=6))} (по {fmt(upto)}) — для сводки к {fmt(this + dt.timedelta(days=7))}; "
+        "в скобках — динамика к прошлой неделе, если данных для сравнения достаточно.",
         "",
-        f"- занимался {hours(w.minutes)} при плане 7–10,5 ч, дней с занятиями: {w.days} из 7 (неделю назад {hours(pw.minutes)}, {pw.days} из 7)",
+        f"- занимался {hours(w.minutes)} при плане 7–10,5 ч, дней с занятиями: {w.days} из 7"
+        + (f" (неделю назад {hours(pw.minutes)}, {pw.days} из 7)" if pw.minutes or pw.days else ""),
         f"- задач решено: {w.tasks}, с первой попытки — {w.first} ({pct(w.first, w.tasks)}){trend(w.first, w.tasks, pw.first, pw.tasks)}",
-        f"- повторение старых тем — задач: {w.rev}, без ошибок — {pct(w.rev_ok, w.rev)}{trend(w.rev_ok, w.rev, pw.rev_ok, pw.rev, MIN_REVIEWS_FOR_TREND)}",
+    ]
+    if w.rev:  # не было повторения — строки нет: «0 задач, нет данных» наставнику ничего не говорит
+        out.append(f"- повторение старых тем — задач: {w.rev}, без ошибок — {pct(w.rev_ok, w.rev)}"
+                   f"{trend(w.rev_ok, w.rev, pw.rev_ok, pw.rev, MIN_REVIEWS_FOR_TREND)}")
+    out += [
         f"- ошибок: новых {w.new_err}, разобрано и закрыто {w.closed_err}; ошибок в старых темах: {w.reg}",
     ]
     since = today - dt.timedelta(days=27)
-    recent = [e for e in r.errors if e.opened and e.opened >= since]
-    top = max({e.category for e in recent}, key=lambda c: sum(e.category == c for e in recent)) if recent else ""
-    n = sum(e.category == top for e in recent)
+    # Замечание наставника — источник ошибки, а не её вид: в «чаще всего ошибается» не считается.
+    recent = [e for e in r.errors if e.opened and e.opened >= since and e.category != "MENT"]
+    counts = {c: sum(e.category == c for e in recent) for c in {e.category for e in recent}}
+    n = max(counts.values(), default=0)
     if n >= 2:  # одна ошибка — ещё не «чаще всего»
-        out.append(f"- чаще всего ошибается за 4 недели: {CATEGORIES.get(top, top)} — {n} из {len(recent)}")
+        # при равенстве — все лидеры в постоянном порядке: иначе строка менялась бы от запуска к запуску
+        top = sorted((c for c, k in counts.items() if k == n), key=cat_order)
+        names = " и ".join(CATEGORIES.get(c, c) for c in top)
+        out.append(f"- чаще всего ошибается за 4 недели: {names} — {'по ' if len(top) > 1 else ''}{n} из {len(recent)}")
     sig = signals(r)
     out += ["", "## Сигналы для «🔴 Знания»", "",
             "> Каждый сигнал обязан попасть в сводку: паттерн словами, номера ошибок как основание и действие для "
@@ -513,7 +556,7 @@ def render(r: Repo) -> str:
     lag_n = int(m[0]) if m else 0
     sched = "по плану" if lag_n == 0 else (f"опережает на {-lag_n} дн." if lag_n < 0 else f"отстаёт на {lag_n} дн.")
     time_note = ""
-    if w.minutes < 7 * 60 and today.weekday() == 6:
+    if w.minutes < 7 * 60 and upto == this + dt.timedelta(days=6):  # неделя закончилась (Вс или Пн)
         time_note = f"; занятий с ИИ {hours(w.minutes)} — меньше плановых 7 ч"
     out.append(f"- 🟡 График: {sched}{time_note}")
     issues = consistency(r)

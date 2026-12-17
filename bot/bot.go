@@ -39,6 +39,7 @@ const (
 	askFirst      = 10*60 + 0
 	askRepeat     = 14*60 + 0
 	changeLimit   = 16*60 + 0
+	briefAutoAt   = 17*60 + 0  // наставник не нажал «Буду», а занятие не отменено — сводка уходит сама
 	lockAt        = 18*60 + 30 // отметки фиксируются окончательно, кнопки исчезают
 	formAt        = 18*60 + 55
 	formRemind    = 20*60 + 0
@@ -331,6 +332,7 @@ func (b *Bot) Tick(ctx context.Context) {
 	if l, ok := b.st.Lessons[today]; ok {
 		b.notifyChanges(ctx, l, now)
 		b.retryBrief(ctx, l, now)
+		b.autoBrief(ctx, l, now)
 	}
 	b.catchUp(ctx, now)
 	b.approvalTick(ctx, now)
@@ -728,7 +730,8 @@ func helpText(role string) string {
 		return "Бот занятий Дениса. Вы — преподаватель: получаете уведомления и отправляете данные о занятиях. " +
 			"Настройки и расписание бота меняет только Денис.\n\n" +
 			"• Понедельник 10:00 — «Будете на занятии?», повтор в 14:00, если нет ответа. Изменить ответ можно до 16:00, с 16:00 до 18:30 — только «Форс-мажор» с причиной. В 18:30 отметка фиксируется окончательно, кнопки исчезают.\n" +
-			"• Сразу после вашего «Буду» — сводка ИИ-преподавателя: что Денис делал за неделю и с чего начать.\n" +
+			"• Сразу после вашего «Буду» — сводка ИИ-преподавателя: что Денис делал за неделю и с чего начать. " +
+			"Не ответили к 17:00, а занятие не отменено — сводка придёт сама.\n" +
 			"• 18:55 — анкета о занятии (около 3 минут). Не заполнена — напоминание в 20:00 и критическое на следующий день в 10:00. " +
 			"Дополнить анкету — с 10:00 до 22:00 до начала следующего занятия (не дольше 8 дней), отозвать — с 10:00 до 22:00 в течение суток. Потом запись окончательная.\n" +
 			"• С 10:00 до 20:00 — отчёт, когда ИИ-преподаватель принял все задания ДЗ; решение — по кнопке, замечание — там же.\n" +
@@ -987,6 +990,14 @@ func (b *Bot) notifyChanges(ctx context.Context, l *Lesson, now time.Time) {
 			}
 			m.NotifiedAnswer = AnsNo
 			b.offerHW(ctx, l)
+		case role == RoleMentor && m.Answer == AnsYes && m.NotifiedAnswer == AnsNone && minutes(m.At) >= changeLimit:
+			// Позднее «Буду»: в 16:00 Денис уже узнал, что наставник не ответил, — сообщаем, что всё в силе.
+			if b.send(ctx, other(role), fmt.Sprintf("%s подтвердил(а) участие в занятии %s в %s.", who(role), dmy(l.Date),
+				hm(m.At)), nil) == 0 && b.chatOf(other(role)) != 0 {
+				m.NotifyAt = now.Add(time.Minute)
+				continue
+			}
+			m.NotifiedAnswer = AnsYes
 		case m.Answer == AnsYes && m.NotifiedAnswer == AnsNo:
 			if b.send(ctx, other(role), fmt.Sprintf("%s всё-таки будет на занятии %s.", who(role), dmy(l.Date)), nil) == 0 &&
 				b.chatOf(other(role)) != 0 {

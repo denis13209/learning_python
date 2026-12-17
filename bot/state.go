@@ -90,6 +90,7 @@ type Lesson struct {
 	Marks        map[string]*Mark `json:"marks"`
 	DeadlineDone bool             `json:"deadline_done"`
 	BriefSent    bool             `json:"brief_sent"`
+	BriefAuto    bool             `json:"brief_auto,omitempty"` // сводка ушла в 17:00 без «Буду» наставника
 	HWOffered    bool             `json:"hw_offered"`
 	// Locked — 18:30: отметки о посещении зафиксированы окончательно и больше не меняются.
 	Locked       bool      `json:"locked,omitempty"`

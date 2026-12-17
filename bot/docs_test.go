@@ -29,7 +29,7 @@ func TestDocsMatchCode(t *testing.T) {
 	// Каждое время расписания — в памятке преподавателя, в инструкции бота и в /help.
 	times := map[string]int{"вопрос о занятии": askFirst, "повтор вопроса": askRepeat, "смена ответа до": changeLimit,
 		"фиксация отметки": lockAt, "анкета": formAt, "напоминание об анкете": formRemind,
-		"правки с": editFrom, "правки до": editTo}
+		"правки с": editFrom, "правки до": editTo, "сводка без «Буду»": briefAutoAt}
 	for what, m := range times {
 		for name, doc := range map[string]string{"mentor/README.md": mentorDoc, "bot/README.md": botDoc, "/help преподавателя": mentorHelp} {
 			if !strings.Contains(doc, hmMin(m)) {
