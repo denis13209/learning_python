@@ -295,6 +295,17 @@ def render_errors() -> None:
     (ROOT / "ai" / "errors" / "CLOSED.md").write_text(c, encoding="utf-8")
 
 
+def render_student() -> None:
+    """STUDENT.md, «Наблюдения»: строка на наблюдение с доказательством (PROMPT, раздел 3, шаг 5)."""
+    p = ROOT / "ai" / "STUDENT.md"
+    text = p.read_text(encoding="utf-8")
+    head, rest = text.split("## Наблюдения", 1)
+    intro = rest.split("| Дата |", 1)[0]
+    rows = "".join(f"| {o['date']} | {o['text']} | {o['proof']} |\n" for o in TRUTH.get("observations", []))
+    p.write_text(head + "## Наблюдения" + intro + "| Дата | Наблюдение | Доказательство |\n|---|---|---|\n" + rows,
+                 encoding="utf-8")
+
+
 def metrics_mode() -> str:
     m = re.search(r"Режим подачи по расчёту \| \*\*(.+?)\*\*", (ROOT / "ai" / "METRICS.md").read_text(encoding="utf-8"))
     return m[1] if m else "Обычный"
@@ -369,6 +380,7 @@ def write_all(today: str) -> None:
         if TRUTH["items"][item]["started"]:
             render_topic(item)
     render_errors()
+    render_student()
     render_progress()
     render_state(TRUTH.get("mode", "Обычный"))
     recompute(today)
@@ -489,6 +501,13 @@ def cmd_day(plan: dict) -> dict:
         item_info(item)["concepts"][str(c)] = "🟡"
     for c in plan.get("concepts_done", []):
         item_info(item)["concepts"][str(c)] = "✅"
+    for o in plan.get("observe", []):  # похожее — сводится в одну строку с сохранением номеров
+        same = next((x for x in TRUTH.setdefault("observations", []) if x["text"] == o["text"]), None)
+        proof = ", ".join(eid_of(x) for x in o["proof"])
+        if same:
+            same["proof"] += ", " + proof
+        else:
+            TRUTH["observations"].append({"date": dmy(day), "text": o["text"], "proof": proof})
     for label in plan.get("to_control", []):
         e = TRUTH["errors"][eid_of(label)]
         e["status"] = "На контроле"
@@ -731,6 +750,11 @@ def cmd_brief(plan: dict) -> dict:
             l = TRUTH["lessons"][date]
             if l["grade"] == "Освоено" and not item_info(re.match(r"^([TA]\d\d)", l["topic"])[1] if re.match(r"^([TA]\d\d)", l["topic"]) else cur)["closed"]:
                 notes.append(f"- {dm(date)}, оценка «Освоено» → по планке осталось: итоговая проверка и проверка в другой день")
+            if l["grade"] in ("Частично", "Не освоено"):
+                t = re.match(r"^([TA]\d\d)", l["topic"])
+                gi = item_info(t[1] if t else cur)
+                notes.append(f"- {dm(date)}, оценка «{l['grade']}» → тема возвращена в работу, пробелы из ваших записей "
+                             f"разобраны задачами от простой к рабочей → {'отработано' if gi['closed'] else 'частично'}")
             for p in l["plan"]:
                 if p.startswith("Отработать с ИИ-преподавателем"):  # готовая кнопка — не отдельная запись (PROMPT, раздел 8)
                     continue

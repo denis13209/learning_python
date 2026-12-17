@@ -82,25 +82,39 @@ class Cluster(unittest.TestCase):
 
 
 class TopCategory(unittest.TestCase):
-    """«Чаще всего ошибается»: от 2 ошибок; при равенстве — все лидеры в постоянном порядке, а не случайный."""
+    """«Чаще всего ошибается»: от 2 ошибок; при равенстве — все лидеры в постоянном порядке, а не случайный;
+    замечания наставника (MENT) не считаются; окно — 4 недели (28 дней, включая сегодня)."""
 
-    def line(self, cats):
+    def line(self, cats, opened=TODAY):
         r = metrics.Repo(today=TODAY)
-        r.errors = [metrics.Error(f"E{i:03d}", c, False, "Закрыта", "T05", TODAY) for i, c in enumerate(cats, 1)]
+        r.errors = [metrics.Error(f"E{i:03d}", c, False, "Закрыта", "T05", opened) for i, c in enumerate(cats, 1)]
         return [ln for ln in metrics.render(r).splitlines() if "чаще всего" in ln]
 
     def test_one_error_is_not_a_pattern(self):
         self.assertEqual(self.line(["ATT", "LOG"]), [])
 
     def test_tie_is_stable_and_lists_both(self):
-        self.assertEqual(self.line(["MENT", "ATT", "MENT", "ATT", "CONC"]),
-                         ["- чаще всего ошибается за 4 недели: внимательность к требованиям и замечание наставника — по 2 из 5"])
+        self.assertEqual(self.line(["LOG", "ATT", "LOG", "ATT", "CONC"]),
+                         ["- чаще всего ошибается за 4 недели: внимательность к требованиям и логика — по 2 из 5"])
+
+    def test_mentor_remarks_not_counted(self):
+        self.assertEqual(self.line(["MENT", "MENT", "MENT", "ATT", "ATT", "CONC"]),
+                         ["- чаще всего ошибается за 4 недели: внимательность к требованиям — 2 из 3"])
+        self.assertEqual(self.line(["MENT", "MENT", "ATT"]), [])
+
+    def test_every_other_category_counts(self):
+        for c in [k for k in metrics.CATEGORIES if k != "MENT"]:
+            self.assertEqual(len(self.line([c, c])), 1, c)
+
+    def test_window_is_4_weeks(self):
+        self.assertEqual(len(self.line(["ATT", "ATT"], TODAY - dt.timedelta(days=27))), 1)
+        self.assertEqual(self.line(["ATT", "ATT"], TODAY - dt.timedelta(days=28)), [])
 
     def test_tie_same_across_hash_seeds(self):
         import os
         import subprocess
         code = ("import sys,datetime as dt; sys.path.insert(0, %r); import metrics as m; r=m.Repo(today=dt.date(2027,3,7)); "
-                "r.errors=[m.Error('E%%d'%%i,c,False,'Закрыта','T05',dt.date(2027,3,7)) for i,c in enumerate(['MENT','ATT','MENT','ATT'])]; "
+                "r.errors=[m.Error('E%%d'%%i,c,False,'Закрыта','T05',dt.date(2027,3,7)) for i,c in enumerate(['LOG','ATT','LOG','ATT'])]; "
                 "print([l for l in m.render(r).splitlines() if 'чаще' in l])") % str(ROOT / "ai" / "scripts")
         outs = {subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                                env={**os.environ, "PYTHONHASHSEED": str(seed)}).stdout for seed in range(8)}

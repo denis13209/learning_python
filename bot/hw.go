@@ -286,7 +286,7 @@ func RenderReview(r *HWReport) string {
 
 // ---------------------------------------------------------------- сводка к занятию
 
-// sendBrief — сводка ИИ-преподавателя наставнику сразу после его «Буду».
+// sendBrief — сводка ИИ-преподавателя наставнику сразу после его «Буду» (или в 17:00 — autoBrief).
 func (b *Bot) sendBrief(ctx context.Context, l *Lesson) {
 	if l.BriefSent || l.Cancelled() {
 		return
@@ -296,7 +296,11 @@ func (b *Bot) sendBrief(ctx context.Context, l *Lesson) {
 	case errors.Is(err, errNotFound):
 		l.BriefSent = true
 		b.send(ctx, RoleMentor, "Сводка к сегодняшнему занятию ещё не готова. Денису сообщено.", nil)
-		b.send(ctx, RoleStudent, "Преподаватель отметил «Буду», но сводки mentor/briefs/"+l.Date+
+		why := "Преподаватель отметил «Буду», но сводки"
+		if l.BriefAuto {
+			why = "17:00, занятие не отменено, но сводки"
+		}
+		b.send(ctx, RoleStudent, why+" mentor/briefs/"+l.Date+
 			".md в репозитории нет. Попроси ИИ-преподавателя её дописать — бот отправит её, как только файл появится.", nil)
 		l.BriefRetryAt = b.clock().Add(5 * time.Minute)
 		return
@@ -323,7 +327,8 @@ func (b *Bot) sendBrief(ctx context.Context, l *Lesson) {
 
 // retryBrief — повтор отправки сводки: GitHub был недоступен или файла ещё не было. До начала занятия.
 func (b *Bot) retryBrief(ctx context.Context, l *Lesson, now time.Time) {
-	if l.BriefRetryAt.IsZero() || now.Before(l.BriefRetryAt) || l.Mark(RoleMentor).Answer != AnsYes || minutes(now) >= 18*60 {
+	if l.BriefRetryAt.IsZero() || now.Before(l.BriefRetryAt) || minutes(now) >= 18*60 || l.Cancelled() ||
+		(l.Mark(RoleMentor).Answer != AnsYes && !l.BriefAuto) {
 		return
 	}
 	if l.BriefSent { // файла не было: проверяем, появился ли
@@ -333,6 +338,18 @@ func (b *Bot) retryBrief(ctx context.Context, l *Lesson, now time.Time) {
 		}
 		l.BriefSent = false
 	}
+	b.sendBrief(ctx, l)
+}
+
+// autoBrief — в 17:00 сводка уходит сама, если наставник не нажал «Буду», а занятие не отменено:
+// иначе наставник, который не ответил на вопрос, но пришёл на занятие, остался бы без сводки.
+func (b *Bot) autoBrief(ctx context.Context, l *Lesson, now time.Time) {
+	min := minutes(now)
+	if min < briefAutoAt || min >= 18*60 || l.BriefSent || l.BriefAuto || !l.BriefRetryAt.IsZero() ||
+		l.Cancelled() || l.Skip != "" || b.st.MentorID == 0 || now.Format("2006-01-02") != l.Date {
+		return
+	}
+	l.BriefAuto = true
 	b.sendBrief(ctx, l)
 }
 

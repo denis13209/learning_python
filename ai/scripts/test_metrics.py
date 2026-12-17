@@ -4,6 +4,7 @@ from __future__ import annotations
 import shutil
 import sys
 import tempfile
+import datetime as dt
 import unittest
 from pathlib import Path
 
@@ -147,6 +148,20 @@ class MetricsTest(unittest.TestCase):
         self.assertNotIn("неделю назад 0 ч 00 мин", week)
         self.assertNotIn("повторение старых тем", week)
         self.assertNotIn("нет данных", week)
+
+    def test_student_observations_limit_and_evidence(self) -> None:
+        """STUDENT.md, «Наблюдения»: не больше 15 строк, у каждой — доказательство; «Термины наставника» не ограничены."""
+        r = metrics.Repo(today=dt.date(2027, 3, 7))
+        ok = {"Дата": "01.03.2027", "Наблюдение": "читает traceback сверху", "Доказательство": "E004, T03-07"}
+        r.observations = [dict(ok) for _ in range(15)]
+        self.assertFalse(any("STUDENT.md" in m for m in metrics.consistency(r)))
+        r.observations.append(dict(ok))
+        self.assertTrue(any("16 строк, можно не больше 15" in m for m in metrics.consistency(r)))
+        r.observations = [dict(ok, **{"Доказательство": "сам сказал"})]
+        self.assertTrue(any("нет доказательства" in m for m in metrics.consistency(r)))
+        for proof in ("E012", "T05-03", "занятие 2027-02-22", "22.02.2027"):
+            r.observations = [dict(ok, **{"Доказательство": proof})]
+            self.assertFalse(any("STUDENT.md" in m for m in metrics.consistency(r)), proof)
 
     def test_consistency_catches_broken_records(self) -> None:
         j = self.dir / "ai/topics/T10.md"

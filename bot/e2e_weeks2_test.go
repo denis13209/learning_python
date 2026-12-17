@@ -5,8 +5,10 @@ package main
 // Недели 3–6: отмена занятия и ДЗ без занятия, молчание наставника, забытая сводка, границы окна отчёта о ДЗ.
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -96,6 +98,7 @@ func e2eWeeks3to6(e *e2e) {
 	}
 
 	// ================================================================ неделя 4: наставник молчит весь понедельник
+	// v3.11 (Н-1): занятие не отменено — в 17:00 сводка уходит сама, без «Буду».
 	w4 := "2027-02-22"
 	e.runTo(at(w4, "10:02"))
 	e.click(denis, "att:"+w4+":yes")
@@ -107,25 +110,33 @@ func e2eWeeks3to6(e *e2e) {
 	if !strings.Contains(joined(e.since(denis, nd)), "не ответил") {
 		t.Errorf("ДЕФЕКТ: в 16:00 Денису не сообщили, что наставник не ответил")
 	}
+	e.runTo(at(w4, "16:59"))
+	if strings.Contains(joined(e.since(mentor, n)), "К занятию "+w4) {
+		t.Errorf("ДЕФЕКТ: сводка к %s ушла молчащему наставнику раньше 17:00", w4)
+	}
+	e.runTo(at(w4, "17:00"))
+	e.expectBrief(w4, n, b4)
 	e.runTo(at(w4, "19:30"))
+	if c := strings.Count(joined(e.since(mentor, n)), "К занятию "+w4); c != 1 {
+		t.Errorf("ДЕФЕКТ: сводка к %s пришла наставнику %d раз, нужно 1", w4, c)
+	}
 	if !strings.Contains(joined(e.since(mentor, n)), "Заполните анкету") {
 		t.Errorf("ДЕФЕКТ: наставник не ответил о посещении, но анкету в 18:55 должен получить")
 	}
 	f4 := formIn{topic: 1, done: "int, float, str\ninput и преобразование типов", diff: "путает int() и float() при вводе дробных чисел",
 		grade: "g3"}
 	e.fillForm(w4, f4)
-	if !strings.Contains(joined(e.since(mentor, n)), "К занятию "+w4) {
-		e.note("занятие 22.02 состоялось (анкета заполнена), но наставник не нажимал «Буду» — сводка к нему так и не ушла: доставка сводки привязана только к кнопке «Буду», а в 18:55 анкета приходит и без неё")
-	}
 	e.runTo(at("2027-02-23", "19:00"))
 	res = e.ai("day", M{"date": "2027-02-23", "minutes": 70, "what": "T03: оценка наставника «Не освоено», откат по T02",
 		"tasks":      []any{task("У1", "по образцу", "✅", 2), task("У2", "с нуля", "✅", 0), task("У3", "объяснить", "✅", 0)},
-		"to_control": []string{"x1", "r1"}})
+		"to_control": []string{"x1", "r1"},
+		"observe":    []any{M{"text": "путает целое и дробное при вводе", "proof": []string{"x1", "r1"}}}})
 	e.checkLessonRead(res, w4, f4, "T03")
 	e.runTo(at("2027-02-24", "19:00"))
 	e.ai("day", M{"date": "2027-02-24", "minutes": 75, "what": "T03: input и преобразование типов",
 		"tasks":         []any{task("У2", "с нуля", "✅", 2), task("У3", "найти баг", "✅", 2), task("У4", "рабочая задача", "✅", 2)},
-		"concepts_done": []int{2}, "control_pass": []string{"x1", "r1"}, "to_control": []string{"ment-2027-02-22-1"}})
+		"concepts_done": []int{2}, "control_pass": []string{"x1", "r1"}, "to_control": []string{"ment-2027-02-22-1"},
+		"observe": []any{M{"text": "путает целое и дробное при вводе", "proof": []string{"ment-2027-02-22-1", "T03-04"}}}})
 	e.runTo(at("2027-02-25", "19:00"))
 	e.ai("day", M{"date": "2027-02-25", "minutes": 60, "what": "T03: f-строки, PEP 8", "tasks": series(3), "concepts_done": []int{3},
 		"control_pass": []string{"ment-2027-02-22-1"}})
@@ -163,6 +174,22 @@ func e2eWeeks3to6(e *e2e) {
 	// ИИ дописывает сводку в понедельник: METRICS считается на понедельник (как будет на самом деле), неделя — прошедшая.
 	b5 := e.ai("brief", M{"monday": w5, "today": w5})
 	e.checkBriefFile(w5, b5)
+	// v3.11 (Н-6): оценка «Не освоено» 22.02 — отдельной строкой в «По вашим записям», без внутренних терминов.
+	if txt := b5["text"].(string); !strings.Contains(txt, "22.02, оценка «Не освоено» → тема возвращена в работу") {
+		t.Errorf("ДЕФЕКТ: в сводке к %s нет строки об оценке «Не освоено» за 22.02", w5)
+	} else if regexp.MustCompile(`У[1-5]\b`).MatchString(section(txt, "По вашим записям")) {
+		t.Errorf("ДЕФЕКТ: в «По вашим записям» внутренние уровни У1–У5")
+	}
+	// v3.11: похожие наблюдения сведены в одну строку STUDENT.md, номера ошибок и заданий сохранены.
+	if obs := e.observations(); len(obs) != 1 {
+		t.Errorf("ДЕФЕКТ: в STUDENT.md «Наблюдения» %d строк вместо одной сведённой: %v", len(obs), obs)
+	} else {
+		for _, id := range []string{e.eid("x1"), e.eid("r1"), e.eid("ment-2027-02-22-1"), "T03-04"} {
+			if !strings.Contains(obs[0], id) {
+				t.Errorf("ДЕФЕКТ: при сведении наблюдений потерян номер %s: %s", id, obs[0])
+			}
+		}
+	}
 	rows["2027-02-22"] = e.weekRow("2027-02-22")
 	for !strings.Contains(joined(e.since(mentor, n)), "К занятию "+w5) && e.now.Before(at(w5, "10:40")) {
 		e.later(time.Minute)
@@ -227,15 +254,23 @@ func e2eWeeks3to6(e *e2e) {
 	e.checkBriefFile("2027-03-08", b6)
 	rows["2027-03-01"] = e.weekRow("2027-03-01")
 
-	// ================================================================ неделя 6: «Буду» в 17:59 — сводка сразу
+	// ================================================================ неделя 6: «Буду» в 17:59 — сводка уже ушла в 17:00
+	// v3.11 (Н-4): позднее «Буду» (после 16:00) — Денису сообщение с временем, вторая сводка не уходит.
 	w6 := "2027-03-08"
 	e.runTo(at(w6, "10:00"))
 	e.click(denis, "att:"+w6+":yes")
-	e.runTo(at(w6, "17:59"))
-	n = len(e.tg.to(mentor))
-	e.click(mentor, "att:"+w6+":yes")
+	n, nd = len(e.tg.to(mentor)), len(e.tg.to(denis))
+	e.runTo(at(w6, "17:00"))
 	e.expectBrief(w6, n, b6)
+	e.runTo(at(w6, "17:59"))
+	e.click(mentor, "att:"+w6+":yes")
 	e.runTo(at(w6, "19:00"))
+	if c := strings.Count(joined(e.since(mentor, n)), "К занятию "+w6); c != 1 {
+		t.Errorf("ДЕФЕКТ: после позднего «Буду» сводка к %s пришла %d раз, нужно 1", w6, c)
+	}
+	if want := "подтвердил(а) участие в занятии 08.03.2027 в 17:59"; !strings.Contains(joined(e.since(denis, nd)), want) {
+		t.Errorf("ДЕФЕКТ: Денису не пришло «%s» после позднего «Буду». Пришло:\n%s", want, joined(e.since(denis, nd)))
+	}
 
 	// Прошлые недели в «Метриках по неделям» не переписываются.
 	for monday, row := range rows {
@@ -247,4 +282,57 @@ func e2eWeeks3to6(e *e2e) {
 			t.Errorf("ДЕФЕКТ (аналитика): строка недели %s переписана задним числом:\n было: %s\n стало: %s", monday, row, now)
 		}
 	}
+}
+
+// eid — номер ошибки по метке эмулятора (.e2e/truth.json); неизвестная метка возвращается как есть.
+func (e *e2e) eid(label string) string {
+	e.t.Helper()
+	var truth struct {
+		Labels map[string]string `json:"labels"`
+	}
+	raw, err := os.ReadFile(filepath.Join(e.root, ".e2e", "truth.json"))
+	if err == nil {
+		err = json.Unmarshal(raw, &truth)
+	}
+	if err != nil {
+		e.t.Fatalf("truth.json: %v", err)
+	}
+	if id, ok := truth.Labels[label]; ok {
+		return id
+	}
+	return label
+}
+
+// observations — строки таблицы «Наблюдения» в ai/STUDENT.md (без заголовка и разделителя).
+func (e *e2e) observations() []string {
+	e.t.Helper()
+	raw, err := os.ReadFile(filepath.Join(e.root, "ai", "STUDENT.md"))
+	if err != nil {
+		e.t.Fatalf("STUDENT.md: %v", err)
+	}
+	var out []string
+	for _, ln := range strings.Split(section(string(raw), "Наблюдения"), "\n") {
+		if strings.HasPrefix(ln, "| ") && !strings.HasPrefix(ln, "| Дата ") {
+			out = append(out, ln)
+		}
+	}
+	return out
+}
+
+// section — текст от заголовка с этим названием (## или **…**) до следующего заголовка того же вида.
+func section(text, title string) string {
+	for _, open := range []string{"## " + title, "**" + title + "**", "<b>" + title + "</b>"} {
+		i := strings.Index(text, open)
+		if i < 0 {
+			continue
+		}
+		rest := text[i+len(open):]
+		for _, next := range []string{"\n## ", "\n**", "\n<b>"} {
+			if j := strings.Index(rest, next); j >= 0 {
+				rest = rest[:j]
+			}
+		}
+		return rest
+	}
+	return ""
 }

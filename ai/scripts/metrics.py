@@ -145,6 +145,7 @@ class Repo:
     concepts: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     errors: list[Error] = field(default_factory=list)
     spaced: list[dict[str, str]] = field(default_factory=list)
+    observations: list[dict[str, str]] = field(default_factory=list)  # STUDENT.md, «Наблюдения»
     delayed: list[dict[str, str]] = field(default_factory=list)
     weak: list[Weak] = field(default_factory=list)
     state: dict[str, str] = field(default_factory=dict)
@@ -210,7 +211,9 @@ def load(root: Path, today: dt.date) -> Repo:
     r.spaced = table(section(state, "Повторение по графику"))
     r.delayed = table(section(state, "Отложенные проверки"))
 
-    for row in table(section(read(root / "ai" / "STUDENT.md"), "Слабые места (подтверждённые)")):
+    student = read(root / "ai" / "STUDENT.md")
+    r.observations = [row for row in table(section(student, "Наблюдения")) if any(v.strip() for v in row.values())]
+    for row in table(section(student, "Слабые места (подтверждённые)")):
         name = row.get("Слабое место", "")
         if name:
             clean = re.sub(r"\D", "", row.get("Чистых подряд", "").split("/")[0]) or "0"
@@ -389,8 +392,19 @@ def signals(r: Repo) -> list[tuple[str, str, list[str]]]:
     return out
 
 
+MAX_OBSERVATIONS = 15  # ai/STUDENT.md, «Наблюдения»: не больше 15 действующих строк
+EVIDENCE = re.compile(r"E\d{3}|[TAREPWKM]\d\d-\d\d|\d{4}-\d\d-\d\d|\d\d\.\d\d\.\d{4}")
+
+
 def consistency(r: Repo) -> list[str]:
     msgs = list(r.warnings)
+    if len(r.observations) > MAX_OBSERVATIONS:
+        msgs.append(f"STUDENT.md, «Наблюдения»: {len(r.observations)} строк, можно не больше {MAX_OBSERVATIONS} — "
+                    "сведите похожие в одну (номера заданий и ошибок сохраните), устаревшие удалите")
+    bare = [row.get("Наблюдение", "")[:40] for row in r.observations if not EVIDENCE.search(row.get("Доказательство", ""))]
+    if bare:
+        msgs.append("STUDENT.md, «Наблюдения»: нет доказательства (номер задания, ошибки или дата занятия) — "
+                    + "; ".join(f"«{b}»" for b in bare))
     ids = [e.id for e in r.errors]
     dup = sorted({i for i in ids if ids.count(i) > 1})
     if dup:
@@ -520,7 +534,8 @@ def render(r: Repo) -> str:
         f"- ошибок: новых {w.new_err}, разобрано и закрыто {w.closed_err}; ошибок в старых темах: {w.reg}",
     ]
     since = today - dt.timedelta(days=27)
-    recent = [e for e in r.errors if e.opened and e.opened >= since]
+    # Замечание наставника — источник ошибки, а не её вид: в «чаще всего ошибается» не считается.
+    recent = [e for e in r.errors if e.opened and e.opened >= since and e.category != "MENT"]
     counts = {c: sum(e.category == c for e in recent) for c in {e.category for e in recent}}
     n = max(counts.values(), default=0)
     if n >= 2:  # одна ошибка — ещё не «чаще всего»
