@@ -52,6 +52,10 @@ const (
 const (
 	maxInput     = 3500 // символов в одном ответе
 	maxAdditions = 50   // дополнений к одной записи
+	// splitPartsWindow — сколько после отказа в длинном ответе отбрасывать текст: Telegram присылает
+	// части длинного сообщения подряд, в пределах нескольких секунд.
+	splitPartsWindow = 10 * time.Second
+	telegramSplitAt  = 4000 // ответ такой длины — почти наверняка первая часть разрезанного сообщения (лимит 4096)
 )
 
 // Защита от «закликивания».
@@ -693,9 +697,18 @@ func (b *Bot) handleText(ctx context.Context, role string, m *tgMessage) {
 		b.send(ctx, role, "Это похоже на команду — в ответ не записано. Ответьте обычным текстом или кнопкой.", nil)
 		return
 	}
+	if now := b.clock(); now.Before(d.SkipUntil) {
+		return // продолжение длинного сообщения, которое Telegram разрезал на части: оно уже отклонено целиком
+	}
 	if n := len([]rune(text)); n > maxInput {
-		b.send(ctx, role, fmt.Sprintf("Слишком длинный ответ: %d символов, максимум %d. Сократите или разбейте: "+
-			"остальное можно добавить кнопкой «Дополнить» после отправки.", n, maxInput), nil)
+		msg := fmt.Sprintf("Слишком длинный ответ: %d символов, максимум %d. Сократите или разбейте: "+
+			"остальное можно добавить кнопкой «Дополнить» после отправки.", n, maxInput)
+		if n >= telegramSplitAt {
+			// Telegram режет сообщения длиннее 4096 символов: хвост придёт следом и не должен стать ответом.
+			d.SkipUntil = b.clock().Add(splitPartsWindow)
+			msg += " Части, на которые Telegram разрезал это сообщение, тоже не записаны."
+		}
+		b.send(ctx, role, msg, nil)
 		return
 	}
 	switch d.Kind {

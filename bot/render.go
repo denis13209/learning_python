@@ -69,7 +69,10 @@ func safeMD(s string) string {
 	for i, ln := range lines {
 		t := strings.TrimSpace(ln) // без отступов: строка с 4 пробелами стала бы блоком кода
 		lines[i] = t
-		if strings.HasPrefix(t, "#") || strings.HasPrefix(t, "|") || strings.HasPrefix(t, "---") {
+		// «**…» и «- [» — так файл размечает срок, число заданий и критерии приёмки: такие строки из текста
+		// наставника иначе выглядели бы как разметка бота, и ИИ отрезал бы условие раньше.
+		if strings.HasPrefix(t, "#") || strings.HasPrefix(t, "|") || strings.HasPrefix(t, "---") ||
+			strings.HasPrefix(t, "**") || strings.HasPrefix(t, "- [") {
 			lines[i] = "\\" + t
 		}
 	}

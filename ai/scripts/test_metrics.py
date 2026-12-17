@@ -149,6 +149,21 @@ class MetricsTest(unittest.TestCase):
         self.assertNotIn("повторение старых тем", week)
         self.assertNotIn("нет данных", week)
 
+    def test_pipe_inside_concept_name(self) -> None:
+        """T23: «X | None» в названии понятия не ломает таблицу — ни без экранирования, ни с «\\|»."""
+        for name in ("Аннотации: X | None, Optional", "Аннотации: X \\| None, Optional"):
+            text = f"| № | Понятие | Статус | Серия (ID заданий) |\n|---|---|---|---|\n| 1 | {name} | ✅ | T23-03 |\n"
+            rows = metrics.table(text)
+            self.assertEqual(rows[0]["Статус"], "✅", name)
+            self.assertEqual(rows[0]["Понятие"], "Аннотации: X | None, Optional", name)
+
+    def test_empty_week_has_no_placeholder(self) -> None:
+        """Неделя без занятий (перерыв): «задач решено: 0» — без «с первой попытки — 0 (нет данных)»."""
+        text = self.run_on("21.02.2027")  # в учебном репозитории занятий ещё нет
+        week = text.split("## Неделя в цифрах")[1].split("## Сигналы")[0]
+        self.assertIn("- задач решено: 0\n", week)
+        self.assertNotIn("нет данных", week)
+
     def test_student_observations_limit_and_evidence(self) -> None:
         """STUDENT.md, «Наблюдения»: не больше 15 строк, у каждой — доказательство; «Термины наставника» не ограничены."""
         r = metrics.Repo(today=dt.date(2027, 3, 7))

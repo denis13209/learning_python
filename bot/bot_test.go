@@ -864,6 +864,7 @@ func TestLongTextsFitTelegramAndFileKeepsAll(t *testing.T) {
 	if d := r.b.st.Dialogs[mentor]; d.Step != "hw_task" {
 		t.Fatal("слишком длинный ответ не принимается, шаг не меняется")
 	}
+	r.later(11 * time.Second) // сократить текст — не мгновенно; части разрезанного сообщения отбрасываются 10 секунд
 	r.say(mentor, long)
 	r.click(mentor, "f:p:asis")
 	r.click(mentor, "f:nomore")

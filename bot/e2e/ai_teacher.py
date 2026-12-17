@@ -367,7 +367,7 @@ def run(script: str, *args: str) -> subprocess.CompletedProcess:
 
 
 def recompute(today: str) -> None:
-    r = run("progress.py")
+    r = run("progress.py", "--today", dmy(today))
     if r.returncode:
         raise RuntimeError("progress.py: " + r.stderr)
     r = run("metrics.py", "--root", str(ROOT), "--today", dmy(today))
@@ -544,7 +544,8 @@ def cmd_day(plan: dict) -> dict:
                           f"- [x] Отложенная проверка пройдена — {dmy(day)}\n- [x] Обязательный результат — экзамен\n\n"
                           f"Пункт {it_id} закрыт ИИ-преподавателем. Окончательно — после занятия с наставником: его оценка "
                           "главнее, и «Частично» или «Не освоено» вернёт тему в работу.")
-        TRUTH["spaced"][it_id] = {"closed": dmy(day), "next": dmy(d(day) + dt.timedelta(days=3)), "step": 3, "results": []}
+        if it_id[0] in "TA":  # по графику повторяются темы T и A (ASSESSMENT, раздел 5)
+            TRUTH["spaced"][it_id] = {"closed": dmy(day), "next": dmy(d(day) + dt.timedelta(days=3)), "step": 3, "results": []}
     if plan.get("next"):
         TRUTH["current"] = plan["next"]
         nx = item_info(plan["next"])
@@ -613,7 +614,7 @@ def oracle(metrics: str, today: dt.date) -> list[str]:
     lines = "\n".join(week_lines(metrics))
     probs = []
     want = [f"занимался {w['minutes'] // 60} ч {w['minutes'] % 60:02d} мин", f"дней с занятиями: {w['days']} из 7",
-            f"задач решено: {w['tasks']}, с первой попытки — {w['first']}",
+            (f"задач решено: {w['tasks']}, с первой попытки — {w['first']}" if w["tasks"] else "задач решено: 0"),
             f"ошибок: новых {w['new_err']}, разобрано и закрыто {w['closed_err']}; ошибок в старых темах: {w['reg']}"]
     for x in want:
         if x not in lines:

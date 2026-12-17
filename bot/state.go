@@ -157,6 +157,9 @@ type Dialog struct {
 	Draft *Form  `json:"draft,omitempty"`
 	// Choices — варианты темы, полученные при показе шага (чтобы кнопки не разошлись с текстом).
 	Choices []string `json:"choices,omitempty"`
+	// SkipUntil — после отказа в слишком длинном ответе: Telegram режет длинное сообщение на части,
+	// и хвост приходит следом. Части до этого времени отбрасываются, чтобы хвост не стал ответом.
+	SkipUntil time.Time `json:"skip_until,omitempty"`
 }
 
 // WriteOp — отложенная запись в репозиторий (последняя версия для пути побеждает).
