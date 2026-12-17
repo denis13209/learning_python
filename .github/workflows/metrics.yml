@@ -34,7 +34,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Тесты аналитики
-        run: python -m unittest ai/scripts/test_metrics.py ai/scripts/test_validate_brief.py
+        run: python -m unittest ai/scripts/test_metrics.py ai/scripts/test_validate_brief.py ai/scripts/test_progress.py
       - name: Пересчёт
         run: |
           python ai/scripts/progress.py

@@ -74,13 +74,27 @@ def table(text: str) -> list[dict[str, str]]:
     for ln in text.splitlines():
         s = ln.strip()
         if s.startswith("|") and s.endswith("|"):
-            rows.append([c.strip() for c in s.strip("|").split("|")])
+            # «\|» — вертикальная черта внутри ячейки (например, «X | None» в названии понятия T23)
+            rows.append([c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", s[1:-1])])
         elif rows:
             break
     if len(rows) < 2:
         return []
     head = rows[0]
-    return [dict(zip(head, r)) for r in rows[2:] if any(r)]
+    out = []
+    for r in rows[2:]:
+        if not any(r):
+            continue
+        extra = len(r) - len(head)
+        free = next((i for i, h in enumerate(head) if h in FREE_TEXT), None)
+        if extra > 0 and free is not None:  # неэкранированная «|» в тексте: лишние ячейки — часть текстовой колонки
+            r = r[:free] + [" | ".join(r[free:free + extra + 1])] + r[free + extra + 1:]
+        out.append(dict(zip(head, r)))
+    return out
+
+
+# Колонки со свободным текстом: «|» в них могла попасть из названия понятия или записи наставника.
+FREE_TEXT = {"Понятие", "Что пройдено", "Наблюдение", "Причина", "Слабое место"}
 
 
 @dataclass
@@ -486,6 +500,7 @@ def render(r: Repo) -> str:
         f"| В STATE.md записан | {r.state.get('Режим подачи', '—')} | должен совпадать с расчётом |",
         f"| Удержание за 14 дней | {pct(ok14, n14)} ({ok14} из {n14} повторений с первой попытки) | меньше 85 % — занятие смешанной практики (раздел 10) |",
         f"| Отставание от плана | {r.progress.get('Отставание от плана', '—')} | считает progress.py |",
+        f"| Темп | {r.progress.get('Темп', '—')} | прогноз junior — по нему |",
         f"| Junior: план / прогноз | {r.progress.get('Готовность к junior: план / прогноз', '—')} | |",
         "",
         "## Ошибки",
@@ -525,7 +540,8 @@ def render(r: Repo) -> str:
         "",
         f"- занимался {hours(w.minutes)} при плане 7–10,5 ч, дней с занятиями: {w.days} из 7"
         + (f" (неделю назад {hours(pw.minutes)}, {pw.days} из 7)" if pw.minutes or pw.days else ""),
-        f"- задач решено: {w.tasks}, с первой попытки — {w.first} ({pct(w.first, w.tasks)}){trend(w.first, w.tasks, pw.first, pw.tasks)}",
+        (f"- задач решено: {w.tasks}, с первой попытки — {w.first} ({pct(w.first, w.tasks)}){trend(w.first, w.tasks, pw.first, pw.tasks)}"
+         if w.tasks else "- задач решено: 0"),  # пустая неделя — без «(нет данных)»
     ]
     if w.rev:  # не было повторения — строки нет: «0 задач, нет данных» наставнику ничего не говорит
         out.append(f"- повторение старых тем — задач: {w.rev}, без ошибок — {pct(w.rev_ok, w.rev)}"
